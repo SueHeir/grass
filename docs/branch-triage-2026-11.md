@@ -10,19 +10,31 @@ Audience: Liz, deciding what new work should branch from.
 
 ## 1. The one thing to read
 
-**`main` in all four substrates is frozen in July 2026. The November 2026 work — the whole
-`claude/project-thread-*` line — exists only on GitHub branches, and six downstream repos
+**`main` in all four substrates predates the November 2026 work entirely — its newest physics
+commit is from July (September in `dirt`). That whole November line, the
+`claude/project-thread-*` branches, exists only on GitHub branches, and six downstream repos
 already depend on it.**
 
-| repo  | `main` tip | date | commits on `main` |
-|-------|-----------|------|-------------------|
-| grass | `becbc61` | 2026-07-21 | 230 |
-| soil  | `3c274b6` | 2026-07-19 | 219 |
-| field | `d46caf2` | 2026-07-12 | 59 |
-| dirt  | `c34f74e` | 2026-09-09 | 724 |
+| repo  | gitea `main` tip | date | github `main` tip | date | commits on gitea `main` |
+|-------|-----------------|------|-------------------|------|-------------------------|
+| grass | `becbc61` | 2026-07-21 | `becbc61` | 2026-07-21 | 230 |
+| soil  | `3c274b6` | 2026-07-19 | `3c274b6` | 2026-07-19 | 219 |
+| field | `d46caf2` | 2026-07-12 | `4fd6b85` **+5** | 2026-11-28 | 59 |
+| dirt  | `c34f74e` | 2026-09-09 | `65a1639` **+2** | 2026-11-28 | 724 |
 
-Gitea `origin/main` and GitHub `main` are **identical** in all four repos. But GitHub also
-carries a chain of merge commits labelled `Merge pull request #1…#21 from
+**The two hosts went out of step while this document was being written.** They were identical
+in all four repos at the first pass. By the final pass, three fleet goals had landed on GitHub
+`main` and had not been pushed to Gitea: `field auto/fix-field-standalone-build` and
+`field auto/sg-field-validation-index` (together `+5`, tip `4fd6b85`) and
+`dirt auto/ch-dirt-validation-doc-consistency` (`+2`, tip `65a1639`). All five commits are
+documentation and build-manifest only; none of them touches the November question this
+document is about, and none of them makes GitHub `main` carry any `claude/project-thread-*`
+work. Gitea is now a stale mirror of `main` in `field` and `dirt` — worth a push before
+anyone branches from the Gitea side. Everything below is measured against **GitHub `main`**,
+the newer of the two.
+
+What neither host's `main` carries is the November work. GitHub does hold a chain of merge
+commits labelled `Merge pull request #1…#21 from
 SueHeir/claude/project-thread-*`, running to 2026-11-27, which is **strictly ahead of `main`
 and reachable only from the `claude/*` branch tips**. Those PRs were merged into the thread
 branches, not into `main`, so `main` never advanced.
@@ -33,9 +45,14 @@ Three consequences, all verified:
    `grass_linalg`, `grass_map`, `grass_precice` are absent from `grass main`;
    `soil_plugins`, `soil_follow_mesh` are absent from `soil main`.
    `dev_soil_pic`, `dev_field_fem` and `dev_couple_matrix` declare
-   `grass_linalg = { git = …, branch = "main" }`. Those three **cannot resolve against
-   `main`**; `dev_soil_pic`, `dev_soil_mpm` and `dev_field_fem` have no `Cargo.lock` at all,
-   so they cannot build today.
+   `grass_linalg = { git = …, branch = "main" }`, and `dev_soil_mpm` and `dev_soil_pic`
+   declare `soil_follow_mesh = { …, branch = "main" }`. None of those names resolves against
+   `main` — on `soil main` the crate list is exactly `soil_core`, `soil_deform`,
+   `soil_derive`, `soil_fixes`, `soil_print`, `soil_verlet`; `soil_follow_mesh` and
+   `soil_plugins` appear only from `claude/project-thread-mkv59u` onwards. Worse,
+   `dev_soil_pic`, `dev_soil_mpm` and `dev_field_fem` have no `Cargo.lock` at all, so there is
+   not even a recorded revision to fall back to: they cannot build today from any published
+   state.
 
 2. **`dirt main` itself depends on an unmerged `soil` branch.** `dirt/Cargo.toml` on `main`
    pins `soil_* rev = aa89792d` (`release: bump workspace to 0.1.4 and pin GRASS`,
@@ -94,7 +111,22 @@ git -C <repo>.git fetch github       '+refs/heads/*:refs/remotes/github/*'
 * A pin "lands on" a branch when the pinned SHA is not on `main` and is reachable from that
   branch.
 
-Counts: 122 unmerged branch/remote pairs — grass 20, soil 19, field 9, dirt 74.
+Counts: **125** unmerged branch/remote pairs — grass 22, soil 20, field 9, dirt 74.
+
+Three of those 125 are live fleet work from today (2026-11-28) and are deliberately **not
+triaged** — they are open or in-review PRs, not a backlog: `soil auto/sg-soil-validation-index`
+(`fb0549c`, splits SOIL's validation index into `VALIDATION.md` / `VERIFICATION.md`) and
+`grass auto/ch-substrate-branch-triage` on both remotes, which is this document. Excluding
+them leaves **122** backlog branch/remote pairs — grass 20, soil 19, field 9, dirt 74 — which
+is what sections 3–5 cover. Three further fleet branches (`field auto/fix-field-standalone-build`,
+`field auto/sg-field-validation-index`, `dirt auto/ch-dirt-validation-doc-consistency`) merged
+into GitHub `main` during the day and so are no longer unmerged at all.
+
+Because those merges moved GitHub `main` in two repos, every `behind` count in the **field**
+table (§4.3) is **5** larger than it would have been at the first pass, and every `behind`
+count in the **dirt** tables (§4.4) is **2** larger. The `ahead` counts are unaffected: the
+new commits are on `main`, not on any listed branch. The numbers printed below are the
+post-merge ones, against GitHub `main`.
 
 ---
 
@@ -137,6 +169,46 @@ no branch alive, but they also give no reproducibility.
 **Dead host, will not fetch:** `dev_soil_sph`, `dev_couple_dem_cfd`, `dev_couple_sph_cfd` and
 `soil`'s own `Cargo.lock` still reference `ssh://git@192.168.0.170:2222/SueHeir/…`. The
 current Gitea is `192.168.4.35:2222`.
+
+---
+
+### 3.1 Substrate-to-substrate pins — the branches hold *each other* alive
+
+The 15 downstream repos are not the only thing pinning unmerged commits. Every unmerged
+`dirt` and `soil` branch tip's own `Cargo.toml` was read for a substrate `rev =` pin, and the
+pinned SHA tested for reachability from GitHub `main`. Six distinct SOIL revisions are pinned
+by DIRT branches; **four of the six are not on `soil main`**:
+
+| SOIL rev pinned | date | on `soil main`? | alive only on | pinned by |
+|---|---|---|---|---|
+| `aa89792d` | 2026-07-19 | **no** | `soil claude/project-thread-dntf7q` | `dirt main`; `dirt claude/project-thread-hgl6ms`, `…-234loa`, `…-e2wmbj`, `python-preview`, `soil-0.1.4-migration`, `auto/dirt-wall-springs-atomdata`, `rescue/dirt128-current-fail-ensemble-final2` and 17 `auto/cubecl-*` branches — 24 refs in total |
+| `992138cd` | 2026-11-26 | **no** | `soil claude/project-thread-dntf7q` (its tip) | `dirt claude/project-thread-dntf7q` |
+| `0243592a` | 2026-11-01 | **no** | `soil` `zipsx3`/`9mkpim`/`mkv59u`/`slots-payload` | `dirt claude/project-thread-6guszj` |
+| `c3dff024` | 2026-11-01 | **no** | `soil` `6guszj`/`lyr53s`/`r9jont`/`zipsx3`/`9mkpim`/`mkv59u`/`slots-payload` | `dirt claude/project-thread-wtb7s1` |
+| `397c1a25` | 2026-07-14 | yes | — | `dirt review/dirt-material-api-cleanup`, `rescue/dirt160-soil69-compat`, `auto/cubecl-00-baseline`, `auto/dirt-sph-glass-mur-repose-calibration` |
+| `f666410b` | 2026-07-13 | yes | — | `dirt` `column-collapse` (both remotes), `rescue/dirt128-rescue-20260720b`, `…-20260721` |
+
+Every GRASS rev pinned by a SOIL or DIRT branch is `83198be9`, which **is** on `grass main`.
+No `field` branch pins a substrate `rev` at all.
+
+A further ten branches pin a substrate by **`branch = "gpu"`** rather than by revision:
+`dirt auto/cubecl-38/-48/-49/-53/-54/-57` and `dirt gpu-wgpu-archive-20260703`, and
+`soil auto/cubecl-20/-21/-22`. Those are floating pins at the Gitea `gpu` tip, which is
+excluded from this triage and stays as it is — so these ten build only while `gpu` exists,
+and their recorded state is not reproducible even today (the pin follows `gpu`). It is one
+more reason the six `cubecl` branches above are `drop` rather than `land`: what they were
+measured against has already moved.
+
+Two consequences that change the landing order in section 5:
+
+1. **`soil claude/project-thread-dntf7q` is the single most load-bearing unmerged branch in
+   the four repos.** It is the only ref that keeps `aa89792d` and `992138cd` alive, and those
+   two are pinned by `dirt main` plus 24 DIRT branch refs (count verified by reading every
+   unmerged DIRT branch tip's `Cargo.toml`). It must not be deleted, and it should land first.
+2. **`dirt claude/project-thread-hgl6ms` is not as independent as its ancestry suggests.** Its
+   ancestry does fork straight from `main`, but its `Cargo.toml` pins `soil aa89792d`, so it
+   cannot be built without `soil dntf7q`. Landing `dirt hgl6ms` therefore still waits on
+   `soil dntf7q`; only `soil hgl6ms` is genuinely free-standing.
 
 ---
 
@@ -189,7 +261,7 @@ Containment chain (verified with `merge-base --is-ancestor`):
 | `claude/project-thread-lyr53s` | github | 2026-11-01 | 9 | 0 | multi-period PBC wrap; bins-only neighbour mode; LAMMPS-style atom sort | — | superseded by 6guszj |
 | `claude/project-thread-r9jont` | github | 2026-11-01 | 8 | 0 | `CommunicationPlugin` provides the `comm` capability | — | superseded by 6guszj |
 | `claude/project-thread-wtb7s1` | github | 2026-11-01 | 6 | 0 | O(changed-rows) particle-store ops, multi-axis shift load balancing, exchange handles slabs wider than half the box, trimmed ghost shell, auto processor grid | — | superseded by r9jont / lyr53s |
-| `review/soil-dead-code-cleanup` | gitea | 2026-07-19 | 1 | 0 | removes dead substrate code and repairs MPI validations (−1521 lines) | — | superseded — its diff is a strict subset of `aa89792d` on `claude/project-thread-dntf7q` → drop once dntf7q lands |
+| `review/soil-dead-code-cleanup` | gitea | 2026-07-19 | 1 | 0 | removes dead substrate code and repairs MPI validations (−1521 lines) | — | superseded — `git diff aa89792d..branch` leaves **only** the version lines (`0.1.3` vs `0.1.4`) and the `branch = "main"`-vs-`rev` GRASS pin, in 6 `Cargo.toml` files; every one of the 1521 deleted lines is already in `aa89792d` on `claude/project-thread-dntf7q` → drop once dntf7q lands |
 | `compat/dirt-0.1.4` | github | 2026-07-19 | 1 | 9 | `compat: pin GRASS for DIRT 0.1.4` (`Cargo.toml` only) | — | superseded by `dntf7q`, which carries the real 0.1.4 bump + pin → drop |
 | `auto/cubecl-22-soil-comm` | gitea | 2026-09-02 | 12 | 0 | ghost exchange as a device gather, generated by the derive (`GPU`) | — | superseded (in `gpu`) → drop |
 | `auto/cubecl-21-soil-neighbor` | gitea | 2026-09-02 | 10 | 0 | CSR neighbour list on the device, tied to the rebuild (`GPU`) | — | superseded (in `gpu`) → drop |
@@ -207,15 +279,15 @@ fork from `main` directly, so they will conflict with it in `soil_core`.
 
 | branch | remote | last commit | ahead | behind | what it changes | pinned? | recommendation |
 |---|---|---|---|---|---|---|---|
-| `claude/project-thread-mkv59u` | github | 2026-11-02 | 32 | 0 | the November integration head: `UnstructuredMesh` (partitioned polyhedral FvMesh) + `repartition`, global row numbering and a distributed CSR matrix, `StructuredMapView` as a `grass_map::Discretization`, `grass_linalg` instead of FIELD's own `LinearOperator`/`Vector`, `OwnerMap`, batched non-blocking halo exchange, fields in GRASS checkpoints | **yes** (`28c532a8` by `dev_couple_matrix`) | **land** |
-| `claude/project-thread-9mkpim` | github | 2026-11-02 | 29 | 0 | as above minus `repartition` and the distributed CSR matrix | yes (`ef94d931`) | superseded by mkv59u |
-| `claude/project-thread-mc1ww4` | github | 2026-11-02 | 23 | 0 | `field_derive` accepts generic stores; corner-complete halo plans for trilinear particle-mesh transfer | yes (`ef94d931`) | superseded by 9mkpim |
-| `claude/project-thread-3cb2db` | github | 2026-11-02 | 21 | 0 | corner-complete halo plans; `PartitionDirectory` and the p4est directory implement `OwnerMap` | — | superseded by mc1ww4 |
-| `claude/project-thread-zipsx3` | github | 2026-11-02 | 19 | 0 | `OwnerMap`, shared GRASS communicator, drop FIELD's own linear-algebra traits | — | superseded by 3cb2db |
-| `claude/project-thread-r9jont` | github | 2026-11-01 | 10 | 0 | `field_transfer::stencil_grad` (CIC weights plus their gradients) from one locate | — | superseded by zipsx3 |
-| `claude/project-thread-k9vjky` | github | 2026-11-01 | 10 | 0 | drop FIELD's `LinearOperator`/`Vector` in favour of `grass_linalg` | — | superseded by zipsx3 |
-| `claude/project-thread-0q5pmy` | github | 2026-11-01 | 7 | 0 | per-store-per-link halo packing; one batched non-blocking halo exchange; periodic `UniformMesh` axes; `StructuredMapView` | — | superseded by k9vjky / r9jont |
-| `auto/spmd-role-runtime` | gitea | 2026-07-11 | 2 | 11 | run p4est forests on an injected solver communicator; **deletes** `field_core/src/partition.rs`, `field_p4est/src/partition.rs` and `tests/partition_directory.rs` | — | **drop** — it removes exactly the partition-directory machinery the November line extends to implement `OwnerMap`. Taking it would undo `3cb2db`/`mkv59u`. If the injected-communicator fix is still wanted, re-derive it on top of `mkv59u` |
+| `claude/project-thread-mkv59u` | github | 2026-11-02 | 32 | 5 | the November integration head: `UnstructuredMesh` (partitioned polyhedral FvMesh) + `repartition`, global row numbering and a distributed CSR matrix, `StructuredMapView` as a `grass_map::Discretization`, `grass_linalg` instead of FIELD's own `LinearOperator`/`Vector`, `OwnerMap`, batched non-blocking halo exchange, fields in GRASS checkpoints | **yes** (`28c532a8` by `dev_couple_matrix`) | **land** |
+| `claude/project-thread-9mkpim` | github | 2026-11-02 | 29 | 5 | as above minus `repartition` and the distributed CSR matrix | yes (`ef94d931`) | superseded by mkv59u |
+| `claude/project-thread-mc1ww4` | github | 2026-11-02 | 23 | 5 | `field_derive` accepts generic stores; corner-complete halo plans for trilinear particle-mesh transfer | yes (`ef94d931`) | superseded by 9mkpim |
+| `claude/project-thread-3cb2db` | github | 2026-11-02 | 21 | 5 | corner-complete halo plans; `PartitionDirectory` and the p4est directory implement `OwnerMap` | — | superseded by mc1ww4 |
+| `claude/project-thread-zipsx3` | github | 2026-11-02 | 19 | 5 | `OwnerMap`, shared GRASS communicator, drop FIELD's own linear-algebra traits | — | superseded by 3cb2db |
+| `claude/project-thread-r9jont` | github | 2026-11-01 | 10 | 5 | `field_transfer::stencil_grad` (CIC weights plus their gradients) from one locate | — | superseded by zipsx3 |
+| `claude/project-thread-k9vjky` | github | 2026-11-01 | 10 | 5 | drop FIELD's `LinearOperator`/`Vector` in favour of `grass_linalg` | — | superseded by zipsx3 |
+| `claude/project-thread-0q5pmy` | github | 2026-11-01 | 7 | 5 | per-store-per-link halo packing; one batched non-blocking halo exchange; periodic `UniformMesh` axes; `StructuredMapView` | — | superseded by k9vjky / r9jont |
+| `auto/spmd-role-runtime` | gitea | 2026-07-11 | 2 | 16 | run p4est forests on an injected solver communicator; **deletes** `field_core/src/partition.rs`, `field_p4est/src/partition.rs` and `tests/partition_directory.rs` | — | **drop** — it removes exactly the partition-directory machinery the November line extends to implement `OwnerMap`. Taking it would undo `3cb2db`/`mkv59u`. If the injected-communicator fix is still wanted, re-derive it on top of `mkv59u` |
 
 Containment chain: `0q5pmy` ⊂ {`k9vjky`, `r9jont`} ⊂ `zipsx3` ⊂ `3cb2db` ⊂ `mc1ww4` ⊂
 `9mkpim` ⊂ `mkv59u`.
@@ -226,17 +298,17 @@ Containment chain: `0q5pmy` ⊂ {`k9vjky`, `r9jont`} ⊂ `zipsx3` ⊂ `3cb2db` �
 
 | branch | remote | last commit | ahead | behind | what it changes | pinned? | recommendation |
 |---|---|---|---|---|---|---|---|
-| `claude/project-thread-dntf7q` | github | 2026-11-27 | 44 | 0 | **the fibre/yarn line.** Merges the `soil-0.1.4-migration` (yarn) branch into current `main`, then adds LAMMPS `bpm/guo` bond formulation with Weibull breakage, `dirt_capsule` (sphero-cylinder particle type), bonds spanning MPI ranks, molecule-id intra-molecule contact exclusion, `coeff_restitution` damping, contact-point torque lever, TANGLE capsule handoff, `bench_capsule_yarn_pull` / `bench_yarn_pull_coarse19` / `fake_felted_tension` / `fake_needled_tension`, Schappe vendor calibration | — (but it pins `soil 992138c`, i.e. soil `dntf7q`) | **land** — highest value for the fibrous-TPS work; land the soil `dntf7q` pair first |
-| `claude/project-thread-hgl6ms` | github | 2026-11-27 | 3 | 0 | three LAMMPS data-file reader bugs; create bonds whose two ends start on different MPI ranks; `bond_fiber_tensile` uses `Atom::nlocal()` | — | **land** — 3 commits, off `main` tip; pairs with soil `hgl6ms` |
-| `claude/dirt-twist-sign` | github | 2026-11-02 | 21 | 0 | the November integration head (`35859def`) + `dirt_granular: twist history keeps its sign when a pair's order flips`. **No `dirt_gpu` crate** — this is the clean CPU-only November tip | **yes** (`35859def` by `dev_couple_matrix`) | **land** |
-| `claude/dirt-gpu-sds` | github | 2026-11-02 | 29 | 0 | `dirt-twist-sign` + `dirt_gpu`: spring-based rolling and twisting (LAMMPS models), `examples/gpu_contact` spring-model comparison on both paths (`GPU`) | yes (`35859def`) | **hold** — GPU frozen |
-| `claude/project-thread-9mkpim` | github | 2026-11-02 | 19 | 0 | follow SOIL `main`, print through `say!` | — | superseded by `dirt-twist-sign` |
-| `claude/project-thread-6guszj` | github | 2026-11-01 | 17 | 0 | take `CorePlugins`, gravity and minimum image from SOIL; build tests/examples against SOIL's private layout | — | superseded by 9mkpim |
-| `claude/project-thread-wtb7s1` | github | 2026-11-01 | 14 | 0 | build unit tests and examples against SOIL's private layout; rerun `perf_mpi_scaling` vs LAMMPS after the comm fixes | — | superseded by 6guszj |
-| `claude/project-thread-e2wmbj` | github | 2026-10-31 | 1 | 0 | fix examples for SOIL's private Atom layout fields | — | superseded by wtb7s1 |
-| `claude/project-thread-234loa` | github | 2026-09-25 | 2 | 0 | register `WallSpringStore` in wall-contact fixtures; migrate tests/examples to the SOIL `aa89792` Atom API | — | superseded — `dntf7q` carries `5d42f8d dirt_wall tests: register WallSpringStore…` and the same migration |
-| `python-preview` | github | 2026-10-31 | 2 | 0 | `dirt_py` Python module on the shared `grass_pyo3` App layer; explicitly a preview | — | **hold** — pairs with `grass python-preview` |
-| `soil-0.1.4-migration` | github | 2026-09-20 | 33 | 44 | the original yarn/TANGLE line: `dirt_capsule`, Schappe calibration, fake-felt tension workflows, soil-0.1.4 Atom API migration | — | superseded — fully contained in `claude/project-thread-dntf7q` → drop after dntf7q lands |
+| `claude/project-thread-dntf7q` | github | 2026-11-27 | 44 | 2 | **the fibre/yarn line.** Merges the `soil-0.1.4-migration` (yarn) branch into current `main`, then adds LAMMPS `bpm/guo` bond formulation with Weibull breakage, `dirt_capsule` (sphero-cylinder particle type), bonds spanning MPI ranks, molecule-id intra-molecule contact exclusion, `coeff_restitution` damping, contact-point torque lever, TANGLE capsule handoff, `bench_capsule_yarn_pull` / `bench_yarn_pull_coarse19` / `fake_felted_tension` / `fake_needled_tension`, Schappe vendor calibration | — (but it pins `soil 992138c`, i.e. soil `dntf7q`) | **land** — highest value for the fibrous-TPS work; land the soil `dntf7q` pair first |
+| `claude/project-thread-hgl6ms` | github | 2026-11-27 | 3 | 2 | three LAMMPS data-file reader bugs; create bonds whose two ends start on different MPI ranks; `bond_fiber_tensile` uses `Atom::nlocal()` | — | **land** — 3 commits, off `main` tip; pairs with soil `hgl6ms` |
+| `claude/dirt-twist-sign` | github | 2026-11-02 | 21 | 2 | the November integration head (`35859def`) + `dirt_granular: twist history keeps its sign when a pair's order flips`. **No `dirt_gpu` crate** — this is the clean CPU-only November tip | **yes** (`35859def` by `dev_couple_matrix`) | **land** |
+| `claude/dirt-gpu-sds` | github | 2026-11-02 | 29 | 2 | `dirt-twist-sign` + `dirt_gpu`: spring-based rolling and twisting (LAMMPS models), `examples/gpu_contact` spring-model comparison on both paths (`GPU`) | yes (`35859def`) | **hold** — GPU frozen |
+| `claude/project-thread-9mkpim` | github | 2026-11-02 | 19 | 2 | follow SOIL `main`, print through `say!` | — | superseded by `dirt-twist-sign` |
+| `claude/project-thread-6guszj` | github | 2026-11-01 | 17 | 2 | take `CorePlugins`, gravity and minimum image from SOIL; build tests/examples against SOIL's private layout | — | superseded by 9mkpim |
+| `claude/project-thread-wtb7s1` | github | 2026-11-01 | 14 | 2 | build unit tests and examples against SOIL's private layout; rerun `perf_mpi_scaling` vs LAMMPS after the comm fixes | — | superseded by 6guszj |
+| `claude/project-thread-e2wmbj` | github | 2026-10-31 | 1 | 2 | fix examples for SOIL's private Atom layout fields | — | superseded by wtb7s1 |
+| `claude/project-thread-234loa` | github | 2026-09-25 | 2 | 2 | register `WallSpringStore` in wall-contact fixtures; migrate tests/examples to the SOIL `aa89792` Atom API | — | superseded — `dntf7q` carries `5d42f8d dirt_wall tests: register WallSpringStore…` and the same migration |
+| `python-preview` | github | 2026-10-31 | 2 | 2 | `dirt_py` Python module on the shared `grass_pyo3` App layer; explicitly a preview | — | **hold** — pairs with `grass python-preview` |
+| `soil-0.1.4-migration` | github | 2026-09-20 | 33 | 46 | the original yarn/TANGLE line: `dirt_capsule`, Schappe calibration, fake-felt tension workflows, soil-0.1.4 Atom API migration | — | superseded — fully contained in `claude/project-thread-dntf7q` → drop after dntf7q lands |
 
 Containment: `e2wmbj` ⊂ `wtb7s1` ⊂ `6guszj` ⊂ `9mkpim` ⊂ `dirt-twist-sign` ⊂ `dirt-gpu-sds`;
 `soil-0.1.4-migration` ⊂ `dntf7q`. `dntf7q` and `hgl6ms` are independent of the
@@ -244,15 +316,15 @@ Containment: `e2wmbj` ⊂ `wtb7s1` ⊂ `6guszj` ⊂ `9mkpim` ⊂ `dirt-twist-sig
 
 #### (b) CubeCL series — all GPU, 22 of 24 already on `gpu`
 
-The 23 Gitea `auto/cubecl-*` branches all fork from `46a4eb7` (2026-07-22) and are 2 behind
-`main` (the two 2026-09-09 wall-spring commits); each one's ahead-count below was verified
+The 23 Gitea `auto/cubecl-*` branches all fork from `46a4eb7` (2026-07-22) and are 4 behind
+GitHub `main` (the two 2026-09-09 wall-spring commits); each one's ahead-count below was verified
 individually. All 23 are ancestors of Gitea `dirt/gpu` (tip `716e20d`,
 `fleet: cubecl-54-mpi-scaling`) **except `auto/cubecl-56-fair-half-list-scaling`**.
 
 **Two branches in this section are *not* contained in `gpu` and must not be deleted:**
 `auto/cubecl-56-fair-half-list-scaling` and `auto/cubecl-00-baseline`. The latter is the
 odd one out of this section in every respect — it is GitHub-only, forks from `b8ad121`
-(2026-07-19) rather than `46a4eb7`, and is 53 behind `main` rather than 2.
+(2026-07-19) rather than `46a4eb7`, and is 55 behind `main` rather than 4.
 
 | branch | last commit | ahead | what it changes | recommendation |
 |---|---|---|---|---|
@@ -280,32 +352,52 @@ odd one out of this section in every respect — it is GitHub-only, forks from `
 | `auto/cubecl-34-jit-cpu-cost` | 2026-09-03 | 7 | JIT-vs-native measurement; recommends against step 3 | superseded (in `gpu`) → drop |
 | `auto/cubecl-31-dirt-history` | 2026-09-03 | 5 | a contact history that survives rebuilds and migration | superseded (in `gpu`) → drop |
 | `auto/cubecl-30-dirt-granular` | 2026-09-03 | 3 | the granular contact force as one `#[cube]` kernel | superseded (in `gpu`) → drop |
-| `auto/cubecl-00-baseline` | github, 2026-09-01 | 2 (−53) | capture the CPU baseline the port will be diffed against (`examples/CUBECL-BASELINE.md`, 803 lines); remove deprecated material constructors | **hold — do not drop.** Of its two commits, only the cleanup is on `main` (`e7f6bc6` has an identical `patch-id` to `main`'s `721a110`). The baseline doc is **not on `gpu`** and not on `main`: `examples/CUBECL-BASELINE.md` exists on this one ref and nowhere else in the repo, and `gpu` has no equivalent (only the `dirt_cubecl/docs/CUBECL-STAGE3*.md` design notes). It is the measured CPU reference the whole port is defined to be diffed against, so dropping this branch destroys it. Preserve the file — ideally re-derive it onto `main` as `examples/CUBECL-BASELINE.md`, after which the branch becomes droppable |
+| `auto/cubecl-00-baseline` | github, 2026-09-01 | 2 (−55) | capture the CPU baseline the port will be diffed against (`examples/CUBECL-BASELINE.md`, 803 lines); remove deprecated material constructors | **hold — do not drop.** Of its two commits, only the cleanup is on `main` (`e7f6bc6` has an identical `patch-id` to `main`'s `721a110`). The baseline doc is **not on `gpu`** and not on `main`: `examples/CUBECL-BASELINE.md` exists on this one ref and nowhere else in the repo, and `gpu` has no equivalent (only the `dirt_cubecl/docs/CUBECL-STAGE3*.md` design notes). It is the measured CPU reference the whole port is defined to be diffed against, so dropping this branch destroys it. Preserve the file — ideally re-derive it onto `main` as `examples/CUBECL-BASELINE.md`, after which the branch becomes droppable |
 
 #### (c) Rescue and campaign branches — all stale, all superseded or droppable
 
 | branch | remote | last commit | ahead | behind | what it changes | recommendation |
 |---|---|---|---|---|---|---|
-| `auto/dirt-column-collapse-current-fail-ensemble` | gitea | 2026-07-26 | 153 | 79 | column-collapse ensemble: lateral escape diagnosis, bed-edge support guard, transient-escape rejection | **drop** — `main` merged the honest-FAIL resolution; this is the longest of four parallel rescue attempts at the same bench |
-| `auto/dirt-column-collapse-current-fail-ensemble` | github | 2026-07-25 | 80 | 79 | shorter GitHub-side variant of the same | drop |
-| `rescue/dirt128-rescue-20260721` | gitea | 2026-07-21 | 75 | 79 | collapse LAMMPS neighbour cadence; bind figures to a qualified graph | drop (same bench, same dead end) |
-| `rescue/dirt128-rescue-20260720b` | gitea | 2026-07-20 | 54 | 79 | require LAMMPS preparation-rest evidence; lengthen equilibration | drop |
-| `rescue/dirt128-current-fail-ensemble-final2` | gitea | 2026-07-25 | 1 | 44 | retain frozen support in the LAMMPS terminal witness | drop |
-| `rescue/dirt95-independent-20260717` | gitea | 2026-07-17 | 43 | 124 | match LAMMPS SDS pseudo-force and rolling sign conventions; honour the force-history Mindlin law at walls | **rebase-then-land, selectively** — the SDS sign work was redone independently on `claude/dirt-gpu-sds` (`dirt_gpu`: spring-based rolling and twisting, LAMMPS models) and the twist-sign fix is on `claude/dirt-twist-sign`. Check whether the *wall* Mindlin fix survives anywhere; if not, re-derive that one commit |
-| `rescue/dirt95-rederive-20260714` | gitea | 2026-07-14 | 8 | 124 | qualify the repose cross-code formation boundary; adversarial LAMMPS repose sentinel | superseded — contained in `rescue/dirt95-independent-20260717` → drop |
-| `rescue/dirt-sph-glass-mur-repose-calibration` | gitea | 2026-07-11 | 7 | 171 | fail closed on unauditable repose calibration | superseded — `main` merged PR #95 ("Blocked: SPH glass-repose calibration needs owner re-scope") → drop |
-| `auto/dirt-sph-glass-mur-repose-calibration` | github | 2026-07-20 | 26 | 63 | expose the retired SPH calibration boundary; cross-check the retired citation | superseded by `main` `02f3ddd`/`456e52f` → drop |
-| `rescue/dirt160-soil69-compat` | gitea | 2026-07-14 | 1 | 70 | migrate DIRT to the locked particle-store surface | superseded — the SOIL-0.1.4 migration landed instead, via `dntf7q` → drop |
-| `review/dirt-material-api-cleanup` | gitea | 2026-07-19 | 1 | 51 | remove deprecated material constructors | superseded — the identical commit is on `main` as `721a110` → drop |
-| `auto/dirt-haff-ensemble-kinetic-tc-validation` | gitea | 2026-07-08 | 1 | 227 | run the Haff ensemble seeds from built binaries | drop — one commit, 227 behind |
-| `auto/dirt-monkey-shear-lebc-campaign` | gitea | 2026-07-05 | 1 | 433 | `monkey_shear`: S-hook near-tangent monkey, fixes a BPM overlap blow-up | **rebase-then-land** if the LEBC shear campaign is still wanted — the fleet README notes four queued `monkey_shear` LEBC jobs still paused in the `monkey` group. Otherwise drop |
-| `gb-bondbreak` | gitea | 2026-07-05 | 1 | 354 | embed bond-breakage benchmark figures | drop |
+| `auto/dirt-column-collapse-current-fail-ensemble` | gitea | 2026-07-26 | 153 | 81 | column-collapse ensemble: lateral escape diagnosis, bed-edge support guard, transient-escape rejection | **drop** — `main` merged the honest-FAIL resolution; this is the longest of four parallel rescue attempts at the same bench |
+| `auto/dirt-column-collapse-current-fail-ensemble` | github | 2026-07-25 | 80 | 81 | shorter GitHub-side variant of the same | drop |
+| `rescue/dirt128-rescue-20260721` | gitea | 2026-07-21 | 75 | 81 | collapse LAMMPS neighbour cadence; bind figures to a qualified graph | drop (same bench, same dead end) |
+| `rescue/dirt128-rescue-20260720b` | gitea | 2026-07-20 | 54 | 81 | require LAMMPS preparation-rest evidence; lengthen equilibration | drop |
+| `rescue/dirt128-current-fail-ensemble-final2` | gitea | 2026-07-25 | 1 | 46 | retain frozen support in the LAMMPS terminal witness | drop |
+| `rescue/dirt95-independent-20260717` | gitea | 2026-07-17 | 43 | 126 | match LAMMPS SDS pseudo-force and rolling sign conventions; honour the force-history Mindlin law at walls | **rebase-then-land, selectively** — the SDS sign work was redone independently on `claude/dirt-gpu-sds` (`dirt_gpu`: spring-based rolling and twisting, LAMMPS models) and the twist-sign fix is on `claude/dirt-twist-sign`. **The wall Mindlin fix does not survive anywhere — checked, see note below.** Re-derive that one commit (`1ee9c32`) and drop the rest |
+| `rescue/dirt95-rederive-20260714` | gitea | 2026-07-14 | 8 | 126 | qualify the repose cross-code formation boundary; adversarial LAMMPS repose sentinel | superseded — contained in `rescue/dirt95-independent-20260717` → drop |
+| `rescue/dirt-sph-glass-mur-repose-calibration` | gitea | 2026-07-11 | 7 | 173 | fail closed on unauditable repose calibration | superseded — `main` merged PR #95 ("Blocked: SPH glass-repose calibration needs owner re-scope") → drop |
+| `auto/dirt-sph-glass-mur-repose-calibration` | github | 2026-07-20 | 26 | 65 | expose the retired SPH calibration boundary; cross-check the retired citation | superseded by `main` `02f3ddd`/`456e52f` → drop |
+| `rescue/dirt160-soil69-compat` | gitea | 2026-07-14 | 1 | 72 | migrate DIRT to the locked particle-store surface | superseded — the SOIL-0.1.4 migration landed instead, via `dntf7q` → drop |
+| `review/dirt-material-api-cleanup` | gitea | 2026-07-19 | 1 | 53 | remove deprecated material constructors | superseded — the identical commit is on `main` as `721a110` → drop |
+| `auto/dirt-haff-ensemble-kinetic-tc-validation` | gitea | 2026-07-08 | 1 | 229 | run the Haff ensemble seeds from built binaries | drop — one commit, 227 behind |
+| `auto/dirt-monkey-shear-lebc-campaign` | gitea | 2026-07-05 | 1 | 435 | `monkey_shear`: S-hook near-tangent monkey, fixes a BPM overlap blow-up | **rebase-then-land** if the LEBC shear campaign is still wanted — the fleet README notes four queued `monkey_shear` LEBC jobs still paused in the `monkey` group. Otherwise drop |
+| `gb-bondbreak` | gitea | 2026-07-05 | 1 | 356 | embed bond-breakage benchmark figures | drop |
+
+**The one commit on this branch that is not redone anywhere: `1ee9c32 dirt: honor
+force-history Mindlin law at walls`.** It widens the wall tangential history from
+`[f64; 3]` to a `WallTangentialHistory { value, contact_radius }` and passes
+`tangential_model` into `wall_tangential_force`, so that a wall contact obeys the *same*
+selected tangential law as a particle–particle contact. Searched for by identifier
+(`WallTangentialHistory`, `contact_radius`, `tangential_model`, `mindlin_rescale`) in
+`crates/dirt_wall` on `main`, `gpu`, `claude/dirt-twist-sign`,
+`claude/project-thread-dntf7q` and `claude/dirt-gpu-sds`: **no hits on any of them.** On
+today's `main` the wall path is still
+`wall_tangential_force(…, old_spring: [f64; 3])` with `k_t = 8·g_eff·√(radius·delta)` and a
+`WallSpring { tangential: [f64; 3] }` store (`crates/dirt_wall/src/contact.rs:27`,
+`src/springs.rs:74`) — it never reads `tangential_model` at all, while
+`crates/dirt_granular/src/contact/force.rs:495` implements both `mindlin_rescale` and
+`mindlin_rescale/force` for particle–particle contacts with the contact-radius rescale.
+So a run that selects `mindlin_rescale/force` gets the force-history law between particles
+and the displacement law at walls, silently. That is a defect in shipped DIRT, not just a
+stale branch, and it is the reason this branch is `rebase-then-land` rather than `drop`. It
+is reported as a follow-up goal rather than fixed here, because fixing it means editing
+substrate physics.
 
 #### (d) Pre-history branches with **no common ancestor** with `main`
 
 `git merge-base main <branch>` is **empty** for all of these: DIRT's history was re-rooted,
 so they share no commit with today's `main` and cannot be rebased mechanically. Each shows
-"724 behind" only because that is all of `main`.
+"726 behind" only because that is all of `main`.
 
 `auto/dirt-timeout-benches-bounded-gate` (85), `auto/dirt-config-driver-4-getting-started-doc`
 (84), `auto/dirt-hertz-rebound-lammps-cor-reconcile` (81),
@@ -327,11 +419,22 @@ checked each by name: `examples/bench_chung_ooi_impact`, `bench_kharaz_oblique`,
 `bench_convergence`, `bench_restart_determinism` and the config-only `examples/run` driver all
 exist on `main`.
 
-* **recommendation: drop 19 of them**, with these exceptions:
-  * `auto/dirt-citation-changelog` — **re-derive, do not drop.** Its three files are
-    `CITATION.cff`, `CHANGELOG.md` and a README section, and **none of them is on `main`**
-    (`git ls-tree main` has no `CITATION.cff` and no `CHANGELOG.md`). This is the one piece of
-    the old stack whose content was never recreated. It cannot be rebased — write it fresh.
+* **recommendation: drop 20 of them**, with these exceptions:
+  * `auto/dirt-citation-changelog` — **drop. This recommendation was corrected.** An earlier
+    pass of this document said "re-derive, do not drop", on the grounds that `CITATION.cff`
+    and `CHANGELOG.md` are absent from `main`'s tree and so had never been recreated. The
+    second half of that is wrong. The branch tip `e70d3d9` has `patch-id`
+    `d0115130…`, **identical** to `main`'s own `9fafe36`
+    (`docs: make DIRT citeable — CITATION.cff + CHANGELOG + How to cite`, 2026-07-03): the
+    commit was recreated on the new root and *did* land on `main`. Both files were then
+    removed from `main` deliberately and separately — `9d2aa26 Delete CITATION.cff` and
+    `eb6ee8f Delete CHANGELOG.md`, both 2026-07-19 — and the README "How to cite" section
+    went with them (`main`'s README has no citation text).
+    So re-deriving this branch would **undo a deliberate decision**, not restore lost work.
+    Nothing is at risk in dropping it: the content is reachable from `main`'s own history
+    forever (`git show 9fafe36:CITATION.cff`), independent of any branch. If DIRT should be
+    citeable again that is a fresh decision for Liz, not a branch to rescue — and it should
+    be taken knowingly, since someone already reversed it once.
   * `gpu-wgpu-archive-20260703` — **hold**, named reference archive (`dirt_gpu`,
     `CONTACT_HISTORY_DESIGN.md`, `GPU_PLUGIN_DESIGN.md`, `compare_cpu`).
   * `cubecl` and `feat/gpu-bonds` (both remotes) — **hold** under the GPU freeze.
@@ -373,6 +476,12 @@ acceptance test. `field claude/project-thread-mkv59u`'s own lock agrees on the g
 the step-2 chain, and `dntf7q`/`hgl6ms` both rewrite `soil_core` particle-store internals that
 `mkv59u` also rewrites. These need a real rebase, not a merge.
 
+Ancestry is not the whole story here, and §3.1 is the reason: both DIRT branches in this step
+pin a SOIL revision that lives only on `soil claude/project-thread-dntf7q`
+(`dirt hgl6ms` → `soil aa89792d`, `dirt dntf7q` → `soil 992138cd`). So step 1 is a hard
+prerequisite for both, and the only branch in step 3 that could in principle land on its own
+is `soil hgl6ms`.
+
 `dirt claude/project-thread-dntf7q` is the branch that matters most for the fibrous-TPS
 programme: `dirt_capsule`, LAMMPS `bpm/guo` bonds with Weibull breakage, cross-rank bonds,
 yarn-pull benchmarks validated against LAMMPS, TANGLE handoff, and the Schappe vendor
@@ -386,10 +495,14 @@ calibration. It is 44 commits ahead of `main` and nothing else contains it.
 `dirt feat/gpu-bonds`, both `gpu-wgpu-archive-20260703` branches, and the two
 `python-preview` branches.
 
-Two of those hold rows are the only place their content exists anywhere in the repo, so they
-are the two whose accidental deletion is unrecoverable: `dirt auto/cubecl-00-baseline`
-(`examples/CUBECL-BASELINE.md`) and, outside the GPU set, `dirt auto/dirt-citation-changelog`
-(`CITATION.cff`, `CHANGELOG.md`).
+**Exactly one branch in this whole triage holds content that exists nowhere else**, and is
+therefore the only one whose accidental deletion is unrecoverable: `dirt
+auto/cubecl-00-baseline`. `examples/CUBECL-BASELINE.md` appears in exactly one commit
+(`ab2762e`) in the entire repository, reachable from that ref and from no other — not from
+`main`, not from `gpu`, not from history. Verified with
+`git log --all -- examples/CUBECL-BASELINE.md`, which returns that single commit. Everything
+else recommended for `drop` below is either on `main`, inside a listed branch, or still in
+`main`'s own reachable history.
 
 ### Deletion-safe list (nothing depends on these; all content verified present elsewhere)
 
@@ -403,9 +516,10 @@ dirt: `auto/cubecl-30…57` except `-56`, `auto/dirt-wall-springs-atomdata`,
 `review/dirt-material-api-cleanup`, the four
 `column-collapse`/`dirt128` rescues, both `sph-glass-mur-repose-calibration` branches,
 `rescue/dirt95-rederive-20260714`, `rescue/dirt160-soil69-compat`,
-`auto/dirt-haff-ensemble-kinetic-tc-validation`, `gb-bondbreak`, and the 19 droppable
+`auto/dirt-haff-ensemble-kinetic-tc-validation`, `gb-bondbreak`, and the 20 droppable
 disjoint-history `auto/dirt-*` / `feat/calibration-benches` branches (i.e. all 24 except
-`auto/dirt-citation-changelog`, `cubecl`, `feat/gpu-bonds` ×2 and `gpu-wgpu-archive-20260703`).
+`cubecl`, `feat/gpu-bonds` ×2 and `gpu-wgpu-archive-20260703`;
+`auto/dirt-citation-changelog` is now in the droppable set — see §4.4(d)).
 Still, after the November line lands: `soil review/soil-dead-code-cleanup`,
 `soil compat/dirt-0.1.4`, `dirt soil-0.1.4-migration`,
 `dirt claude/project-thread-234loa`, and the superseded intermediate
@@ -432,6 +546,14 @@ Still, after the November line lands: `soil review/soil-dead-code-cleanup`,
 6. **GitHub carries a PR-merge chain that `main` does not.** Either `main` was rolled back or
    the PRs were merged into the wrong base. Worth settling before the next PR, or the same
    thing will happen again.
+7. **Gitea `main` is now a stale mirror in `field` and `dirt`.** Today's fleet merges went to
+   GitHub only (`field` `+5`, `dirt` `+2`; see §1). Anyone branching from the Gitea side gets
+   yesterday's `main` without being told. Either push `main` to Gitea after each merge, or
+   retire one of the two remotes — carrying both without a sync step is what let the July/
+   November split in §1 go unnoticed for a month.
+8. **Ten branches pin a substrate by `branch = "gpu"`** (§3.1), a floating pin. Their recorded
+   state is not reproducible: re-resolving the dependency today gives a different `gpu` tip
+   than the one they were measured against.
 
 ---
 
@@ -449,3 +571,42 @@ recommendations were checked by `patch-id` rather than by commit message:
 `review/dirt-material-api-cleanup` is confirmed identical to `main`'s `721a110`, but
 `auto/cubecl-00-baseline` was found **not** to be contained in `gpu` and its recommendation was
 corrected from `drop` to `hold`. That is the only substantive change this pass made.*
+
+*Third pass, same date and same goal, after re-fetching both remotes. Independently
+re-derived rather than re-read: the unmerged-branch enumeration in all four repos (125 pairs,
+of which 122 backlog — §2); every `ahead` and `behind` count in §4 (all 34 `behind` cells in
+the `field` and `dirt` tables were rewritten, because today's fleet merges moved GitHub `main`
+by `+5` and `+2`; every `ahead` count was unchanged); all 30 containment assertions in the
+seven chains, each re-run with `merge-base --is-ancestor`; the whole §3 pin audit, by
+re-scanning every `Cargo.toml` and `Cargo.lock` in all 15 repos; the reachability of all four
+`dev_couple_matrix` pins; `field mkv59u`'s own lock agreeing on `grass 1c78bb66`; the seven
+excluded `*-gpu` branches; the three missing lockfiles; and the dead `192.168.0.170` host
+references. All reproduced.*
+
+*This pass changed four things. (1) §1 and §2: the two remotes are no longer identical — three
+fleet goals landed on GitHub `main` during the day — and the counts and `behind` columns were
+corrected accordingly. (2) §3.1 is **new**: every unmerged `soil`/`dirt`/`field` branch tip's
+own `Cargo.toml` was read for substrate pins, which had not been done before. It found that
+`soil claude/project-thread-dntf7q` keeps two revisions alive that `dirt main` and 24 DIRT
+branch refs pin, and that `dirt claude/project-thread-hgl6ms` — listed in step 3 as
+independent — pins `soil aa89792d` and so also waits on step 1. (3)
+`auto/dirt-citation-changelog` was corrected from **re-derive** to **drop**: its tip has an
+identical `patch-id` to `main`'s own `9fafe36`, so the commit did land on `main` and was then
+deliberately reverted by `9d2aa26` and `eb6ee8f`; the earlier pass had inferred "never
+recreated" from the current tree alone. That also reduces the unrecoverable-content list to a
+single branch, `auto/cubecl-00-baseline`, whose uniqueness was re-confirmed with
+`git log --all -- examples/CUBECL-BASELINE.md` returning exactly one commit. (4) The
+`review/soil-dead-code-cleanup` row now states what its residual diff actually is rather than
+calling it a strict subset.*
+
+*Weak spots, stated honestly. Nothing here was built or tested — the goal is report-only, so
+no `land` recommendation has been shown to compile, and the acceptance gate proposed in step 2
+(`dev_couple_matrix` building against the four new `main` tips) has not been run. The
+one-line "what it changes" descriptions come from commit messages and `--stat`, not from
+reading the diffs, so a branch could do less than its messages claim — the two exceptions are
+`rescue/dirt95-independent-20260717`'s wall commit and `auto/dirt-citation-changelog`, whose
+diffs were read in full because a recommendation turned on them. The open question the second
+pass left on `rescue/dirt95-independent-20260717` is now **answered** (§4.4(c)): the wall
+Mindlin fix survives nowhere, and the gap it closes is still open on `main`. And because
+`main` moved twice while this was being written, any count here is a snapshot — re-run §2's
+enumeration before acting on a deletion.*
