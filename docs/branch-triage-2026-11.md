@@ -81,9 +81,12 @@ git -C <repo>.git fetch github       '+refs/heads/*:refs/remotes/github/*'
   only. Both are reported; the `remote` column says which.
   The goal named `claude/project-thread-*` explicitly, and those branches exist on GitHub only,
   so GitHub had to be in scope.
-* **Excluded per the goal:** `gpu`, `dev/gpu`, and any branch whose name ends `-gpu`
-  (`grass claude/grass-gpu`, `soil claude/soil-gpu`, `soil dev/gpu`, `field claude/field-gpu`,
-  `dirt claude/dirt-gpu`). They stay as they are.
+* **Excluded per the goal:** `gpu`, `dev/gpu`, and any branch whose name ends `-gpu`.
+  Of these, seven were unmerged and so would otherwise have appeared in the tables below:
+  `grass gpu`, `grass claude/grass-gpu`, `soil gpu`, `soil claude/soil-gpu`,
+  `field claude/field-gpu`, `dirt gpu`, `dirt claude/dirt-gpu`. (`soil dev/gpu` also matches
+  the pattern but is already an ancestor of `soil main`, so it was never an unmerged branch.)
+  They stay as they are.
   Branches that are GPU *work* but do not match that pattern
   (`soil claude/slots-payload`, `dirt claude/dirt-gpu-sds`, the `auto/cubecl-*` series) **are**
   listed, flagged `GPU`, and recommended **hold** under the standing "GPU: aware, not active"
@@ -239,11 +242,17 @@ Containment: `e2wmbj` ⊂ `wtb7s1` ⊂ `6guszj` ⊂ `9mkpim` ⊂ `dirt-twist-sig
 `soil-0.1.4-migration` ⊂ `dntf7q`. `dntf7q` and `hgl6ms` are independent of the
 `dirt-twist-sign` chain and of each other.
 
-#### (b) CubeCL series — all GPU, 23 of 24 already on `gpu`
+#### (b) CubeCL series — all GPU, 22 of 24 already on `gpu`
 
-All fork from `46a4eb7` (2026-07-22) and are 2 behind `main` (the two 2026-09-09 wall-spring
-commits). Every one listed here is an ancestor of Gitea `dirt/gpu` (tip `716e20d`,
+The 23 Gitea `auto/cubecl-*` branches all fork from `46a4eb7` (2026-07-22) and are 2 behind
+`main` (the two 2026-09-09 wall-spring commits); each one's ahead-count below was verified
+individually. All 23 are ancestors of Gitea `dirt/gpu` (tip `716e20d`,
 `fleet: cubecl-54-mpi-scaling`) **except `auto/cubecl-56-fair-half-list-scaling`**.
+
+**Two branches in this section are *not* contained in `gpu` and must not be deleted:**
+`auto/cubecl-56-fair-half-list-scaling` and `auto/cubecl-00-baseline`. The latter is the
+odd one out of this section in every respect — it is GitHub-only, forks from `b8ad121`
+(2026-07-19) rather than `46a4eb7`, and is 53 behind `main` rather than 2.
 
 | branch | last commit | ahead | what it changes | recommendation |
 |---|---|---|---|---|
@@ -271,7 +280,7 @@ commits). Every one listed here is an ancestor of Gitea `dirt/gpu` (tip `716e20d
 | `auto/cubecl-34-jit-cpu-cost` | 2026-09-03 | 7 | JIT-vs-native measurement; recommends against step 3 | superseded (in `gpu`) → drop |
 | `auto/cubecl-31-dirt-history` | 2026-09-03 | 5 | a contact history that survives rebuilds and migration | superseded (in `gpu`) → drop |
 | `auto/cubecl-30-dirt-granular` | 2026-09-03 | 3 | the granular contact force as one `#[cube]` kernel | superseded (in `gpu`) → drop |
-| `auto/cubecl-00-baseline` | github, 2026-09-01 | 2 (−53) | capture the CPU baseline the port will be diffed against; remove deprecated material constructors | superseded — the cleanup is on `main` as `721a110`; the baseline doc is on `gpu` → drop |
+| `auto/cubecl-00-baseline` | github, 2026-09-01 | 2 (−53) | capture the CPU baseline the port will be diffed against (`examples/CUBECL-BASELINE.md`, 803 lines); remove deprecated material constructors | **hold — do not drop.** Of its two commits, only the cleanup is on `main` (`e7f6bc6` has an identical `patch-id` to `main`'s `721a110`). The baseline doc is **not on `gpu`** and not on `main`: `examples/CUBECL-BASELINE.md` exists on this one ref and nowhere else in the repo, and `gpu` has no equivalent (only the `dirt_cubecl/docs/CUBECL-STAGE3*.md` design notes). It is the measured CPU reference the whole port is defined to be diffed against, so dropping this branch destroys it. Preserve the file — ideally re-derive it onto `main` as `examples/CUBECL-BASELINE.md`, after which the branch becomes droppable |
 
 #### (c) Rescue and campaign branches — all stale, all superseded or droppable
 
@@ -372,9 +381,15 @@ calibration. It is 44 commits ahead of `main` and nothing else contains it.
 **Step 4 — then branch new work from `main`.**
 
 **Do not touch** `gpu`, `dev/gpu`, `*-gpu`, and the `hold` rows: `soil claude/slots-payload`,
-`dirt claude/dirt-gpu-sds`, `dirt auto/cubecl-56-fair-half-list-scaling`, `dirt cubecl`,
+`dirt claude/dirt-gpu-sds`, `dirt auto/cubecl-56-fair-half-list-scaling`,
+`dirt auto/cubecl-00-baseline` (sole copy of `examples/CUBECL-BASELINE.md`), `dirt cubecl`,
 `dirt feat/gpu-bonds`, both `gpu-wgpu-archive-20260703` branches, and the two
 `python-preview` branches.
+
+Two of those hold rows are the only place their content exists anywhere in the repo, so they
+are the two whose accidental deletion is unrecoverable: `dirt auto/cubecl-00-baseline`
+(`examples/CUBECL-BASELINE.md`) and, outside the GPU set, `dirt auto/dirt-citation-changelog`
+(`CITATION.cff`, `CHANGELOG.md`).
 
 ### Deletion-safe list (nothing depends on these; all content verified present elsewhere)
 
@@ -385,7 +400,7 @@ grass: `cleanup/clippy-strict-20260712`, `auto/sparse-routing-metadata`,
 soil: `fix/mpi-exchange`, `auto/spmd-role-runtime`, `auto/cubecl-20…22`.
 field: `auto/spmd-role-runtime`.
 dirt: `auto/cubecl-30…57` except `-56`, `auto/dirt-wall-springs-atomdata`,
-`auto/cubecl-00-baseline`, `review/dirt-material-api-cleanup`, the four
+`review/dirt-material-api-cleanup`, the four
 `column-collapse`/`dirt128` rescues, both `sph-glass-mur-repose-calibration` branches,
 `rescue/dirt95-rederive-20260714`, `rescue/dirt160-soil69-compat`,
 `auto/dirt-haff-ensemble-kinetic-tc-validation`, `gb-bondbreak`, and the 19 droppable
@@ -423,3 +438,14 @@ Still, after the November line lands: `soil review/soil-dead-code-cleanup`,
 *Produced for goal `ch-substrate-branch-triage`. Data gathered 2026-11-28 against Gitea
 `192.168.4.35:2222` and `github.com/SueHeir/*` as of that date. No branch, tag or working tree
 outside this document's own worktree was modified.*
+
+*Re-verification pass, same date and same goal, before this document was handed over: the four
+`main` tips, dates and commit counts; the 122-branch count and the seven excluded `*-gpu`
+branches; the four `dev_couple_matrix` pins and their reachability; the absence of
+`grass_linalg`/`grass_map`/`grass_precice` from `grass main`; `dirt main`'s pin of the unmerged
+`soil aa89792d`; all seven containment chains; every ahead-count in the CubeCL table; the
+three missing lockfiles; and the dead-host references — all reproduced. Two `drop`
+recommendations were checked by `patch-id` rather than by commit message:
+`review/dirt-material-api-cleanup` is confirmed identical to `main`'s `721a110`, but
+`auto/cubecl-00-baseline` was found **not** to be contained in `gpu` and its recommendation was
+corrected from `drop` to `hold`. That is the only substantive change this pass made.*
