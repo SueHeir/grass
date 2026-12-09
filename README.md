@@ -20,9 +20,9 @@ That means the **exact same scheduler** comfortably runs:
 
 | Discretization | Built-in Example | Ecosystem Libraries |
 |---|---|---|
-| **Particles & Granular Mechanics** | [`verlet_minisolver`](examples/verlet_minisolver/README.md) | [SOIL](https://github.com/SueHeir/soil) → [DIRT](https://github.com/SueHeir/dirt) (DEM), `dev_soil_sph`, `dev_soil_peri` |
-| **Grids, Stencils & Linear Solvers** | [`heat_diffusion_1d`](examples/heat_diffusion_1d/README.md), [`matrix_free_poisson_cg`](examples/matrix_free_poisson_cg/README.md) | [FIELD](https://github.com/SueHeir/field) → `dev_field_efvm` |
-| **Coupled Multi-Solver Apps** | [`oscillator_coupling_schemes`](examples/oscillator_coupling_schemes/README.md), [`oscillator_mpmd`](examples/oscillator_mpmd/README.md) | `grass_multi` sub-apps (`dev_couple_*` sandboxes) |
+| **Particles & Granular Mechanics** | [`verlet_minisolver`](examples/verlet_minisolver/README.md) | [SOIL](https://github.com/SueHeir/soil) → [DIRT](https://github.com/SueHeir/dirt) (DEM), [`dev_soil_sph`](https://github.com/SueHeir/dev_soil_sph), [`dev_soil_peri`](https://github.com/SueHeir/dev_soil_peri) |
+| **Grids, Stencils & Linear Solvers** | [`heat_diffusion_1d`](examples/heat_diffusion_1d/README.md), [`matrix_free_poisson_cg`](examples/matrix_free_poisson_cg/README.md) | [FIELD](https://github.com/SueHeir/field) → [`dev_field_efvm`](https://github.com/SueHeir/dev_field_efvm) |
+| **Coupled Multi-Solver Apps** | [`oscillator_coupling_schemes`](examples/oscillator_coupling_schemes/README.md), [`oscillator_mpmd`](examples/oscillator_mpmd/README.md) | `grass_multi` sub-apps ([`dev_couple_dem_cfd`](https://github.com/SueHeir/dev_couple_dem_cfd), [`dev_couple_peri_cfd`](https://github.com/SueHeir/dev_couple_peri_cfd), [`dev_couple_sph_cfd`](https://github.com/SueHeir/dev_couple_sph_cfd)) |
 
 <p align="center">
   <img src="assets/coffee_ibm_roaster_2d.gif" alt="2-D Particle-Resolved IBM Coffee Roaster built on GRASS + SOIL + FIELD + DIRT" width="100%">
@@ -38,6 +38,13 @@ That means the **exact same scheduler** comfortably runs:
 <p align="center">
   <img src="assets/grass_architecture.svg" alt="GRASS Architecture and Public Ecosystem Stack" width="100%">
 </p>
+
+| Layer | Public Repositories |
+|---|---|
+| **Substrates (Core)** | [**soil**](https://github.com/SueHeir/soil) *(distributed particles & MPI)* · [**field**](https://github.com/SueHeir/field) *(distributed meshes & grids)* |
+| **Core Physics** | [**dirt**](https://github.com/SueHeir/dirt) *(granular & bonded DEM)* |
+| **Experimental Solvers** | [**dev_soil_peri**](https://github.com/SueHeir/dev_soil_peri) *(peridynamics & fracture)* · [**dev_soil_sph**](https://github.com/SueHeir/dev_soil_sph) *(SPH fluids & granular)* · [**dev_field_efvm**](https://github.com/SueHeir/dev_field_efvm) *(finite-volume CFD & thermal)* |
+| **Experimental Couplers** | [**dev_couple_dem_cfd**](https://github.com/SueHeir/dev_couple_dem_cfd) *(DEM ↔ CFD)* · [**dev_couple_peri_cfd**](https://github.com/SueHeir/dev_couple_peri_cfd) *(peridynamics ↔ CFD)* · [**dev_couple_sph_cfd**](https://github.com/SueHeir/dev_couple_sph_cfd) *(SPH ↔ CFD)* |
 
 ---
 
