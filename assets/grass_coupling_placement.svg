@@ -1,0 +1,128 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 392" width="960" height="392" role="img" aria-label="GRASS coupling placement — the same two-solver coupling run in one process, as two MPI binaries (MPMD), or as one topology-driven binary (SPMD)">
+  <defs>
+    <marker id="plBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#58a6ff"/>
+    </marker>
+    <marker id="plOrange" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#d29922"/>
+    </marker>
+    <marker id="plGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#3fb950"/>
+    </marker>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace; }
+      .title { font-size: 17px; font-weight: 700; fill: #f0f6fc; }
+      .subtitle { font-size: 11px; fill: #8b949e; }
+      .layer-label { font-size: 10px; font-weight: 700; letter-spacing: 1.2px; fill: #7d8590; }
+      .node-title { font-size: 13px; font-weight: 700; fill: #f0f6fc; }
+      .node-sub { font-size: 10.5px; fill: #9ca3af; }
+      .box-label { font-size: 11px; font-weight: 600; fill: #c9d1d9; }
+      .cmd { font-size: 11px; fill: #e6edf3; }
+      .legend-txt { font-size: 10.5px; fill: #c9d1d9; }
+      .boundary-txt { font-size: 10px; font-weight: 700; letter-spacing: 0.6px; fill: #f85149; }
+    </style>
+  </defs>
+
+  <!-- Outer background -->
+  <rect x="0" y="0" width="960" height="392" rx="14" fill="#0d1117"/>
+  <rect x="1" y="1" width="958" height="390" rx="13" fill="none" stroke="#21262d" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="26" y="32" class="sans title">One Coupling, Three Process Layouts</text>
+  <text x="26" y="49" class="sans subtitle">The same role code runs everywhere — only where each solver lives, and what carries the exchanged data across the process boundary, changes</text>
+
+  <!-- Legend row -->
+  <rect x="26" y="61" width="16" height="10" rx="3" fill="#17283d" stroke="#58a6ff" stroke-width="1.4"/>
+  <text x="48" y="70" class="sans legend-txt">Solver App (owns its state)</text>
+
+  <rect x="214" y="61" width="16" height="10" rx="3" fill="#2e2410" stroke="#d29922" stroke-width="1.4"/>
+  <text x="236" y="70" class="sans legend-txt">Remote mirror (exchange contract only)</text>
+
+  <rect x="462" y="61" width="16" height="10" rx="3" fill="#132e23" stroke="#3fb950" stroke-width="1.4"/>
+  <text x="484" y="70" class="sans legend-txt">Topology config</text>
+
+  <line x1="600" y1="66" x2="624" y2="66" stroke="#f85149" stroke-width="1.6" stroke-dasharray="4 3"/>
+  <text x="632" y="70" class="sans legend-txt">Process boundary</text>
+
+  <!-- ==================== 1: LOCAL ==================== -->
+  <rect x="24" y="84" width="296" height="250" rx="10" fill="#131922" stroke="#262c36" stroke-width="1"/>
+  <text x="38" y="102" class="mono layer-label">1 — LOCAL · ONE PROCESS</text>
+
+  <rect x="40" y="116" width="264" height="146" rx="9" fill="#0d1117" stroke="#30363d" stroke-width="1.2"/>
+  <text x="172" y="137" text-anchor="middle" class="sans box-label">process 0 · parent App</text>
+
+  <rect x="54" y="152" width="108" height="50" rx="9" fill="#17283d" stroke="#58a6ff" stroke-width="1.6"/>
+  <text x="108" y="174" text-anchor="middle" class="mono node-title">sub-App a</text>
+  <text x="108" y="191" text-anchor="middle" class="sans node-sub">solver A</text>
+
+  <rect x="182" y="152" width="108" height="50" rx="9" fill="#17283d" stroke="#58a6ff" stroke-width="1.6"/>
+  <text x="236" y="174" text-anchor="middle" class="mono node-title">sub-App b</text>
+  <text x="236" y="191" text-anchor="middle" class="sans node-sub">solver B</text>
+
+  <line x1="165" y1="177" x2="179" y2="177" stroke="#58a6ff" stroke-width="1.6" marker-start="url(#plBlue)" marker-end="url(#plBlue)"/>
+
+  <text x="172" y="228" text-anchor="middle" class="sans node-sub">direct memory access via</text>
+  <text x="172" y="244" text-anchor="middle" class="mono node-sub">Multi · MultiRes · Port</text>
+
+  <text x="172" y="298" text-anchor="middle" class="mono cmd">cargo run --example oscillator_demo</text>
+  <text x="172" y="316" text-anchor="middle" class="sans node-sub">no serialization, no MPI</text>
+
+  <!-- ==================== 2: MPMD ==================== -->
+  <rect x="332" y="84" width="296" height="250" rx="10" fill="#131922" stroke="#262c36" stroke-width="1"/>
+  <text x="346" y="102" class="mono layer-label">2 — MPMD · TWO BINARIES</text>
+
+  <!-- binary a -->
+  <rect x="346" y="116" width="126" height="146" rx="9" fill="#0d1117" stroke="#30363d" stroke-width="1.2"/>
+  <text x="409" y="135" text-anchor="middle" class="mono box-label">binary a</text>
+  <text x="409" y="150" text-anchor="middle" class="sans node-sub">WORLD rank 0</text>
+  <rect x="358" y="162" width="102" height="34" rx="8" fill="#17283d" stroke="#58a6ff" stroke-width="1.6"/>
+  <text x="409" y="183" text-anchor="middle" class="mono node-title">local a</text>
+  <rect x="358" y="210" width="102" height="34" rx="8" fill="#2e2410" stroke="#d29922" stroke-width="1.6"/>
+  <text x="409" y="231" text-anchor="middle" class="mono node-title">mirror b</text>
+
+  <!-- binary b -->
+  <rect x="488" y="116" width="126" height="146" rx="9" fill="#0d1117" stroke="#30363d" stroke-width="1.2"/>
+  <text x="551" y="135" text-anchor="middle" class="mono box-label">binary b</text>
+  <text x="551" y="150" text-anchor="middle" class="sans node-sub">WORLD rank 1</text>
+  <rect x="500" y="162" width="102" height="34" rx="8" fill="#17283d" stroke="#58a6ff" stroke-width="1.6"/>
+  <text x="551" y="183" text-anchor="middle" class="mono node-title">local b</text>
+  <rect x="500" y="210" width="102" height="34" rx="8" fill="#2e2410" stroke="#d29922" stroke-width="1.6"/>
+  <text x="551" y="231" text-anchor="middle" class="mono node-title">mirror a</text>
+
+  <!-- process boundary + exchange -->
+  <line x1="480" y1="110" x2="480" y2="270" stroke="#f85149" stroke-width="1.6" stroke-dasharray="4 3"/>
+  <line x1="463" y1="227" x2="497" y2="227" stroke="#d29922" stroke-width="1.8" marker-start="url(#plOrange)" marker-end="url(#plOrange)"/>
+  <text x="480" y="282" text-anchor="middle" class="mono boundary-txt">PROCESS BOUNDARY</text>
+
+  <text x="480" y="298" text-anchor="middle" class="mono cmd">mpirun -np 1 ./a : -np 1 ./b</text>
+  <text x="480" y="316" text-anchor="middle" class="sans node-sub">MpiInterCommTransport · Wire-packed bytes</text>
+
+  <!-- ==================== 3: SPMD ==================== -->
+  <rect x="640" y="84" width="296" height="250" rx="10" fill="#131922" stroke="#262c36" stroke-width="1"/>
+  <text x="654" y="102" class="mono layer-label">3 — SPMD · ONE BINARY, TOML PICKS</text>
+
+  <rect x="656" y="116" width="264" height="50" rx="9" fill="#132e23" stroke="#3fb950" stroke-width="1.6"/>
+  <text x="788" y="138" text-anchor="middle" class="mono node-title" style="font-size:11.5px">[topology] mode = auto|local|split</text>
+  <text x="788" y="155" text-anchor="middle" class="sans node-sub">read before any App is built</text>
+
+  <path d="M 744 167 L 722 199" fill="none" stroke="#3fb950" stroke-width="1.6" marker-end="url(#plGreen)"/>
+  <path d="M 832 167 L 854 199" fill="none" stroke="#3fb950" stroke-width="1.6" marker-end="url(#plGreen)"/>
+
+  <rect x="656" y="202" width="124" height="60" rx="9" fill="#17283d" stroke="#58a6ff" stroke-width="1.6"/>
+  <text x="718" y="223" text-anchor="middle" class="mono node-title">local</text>
+  <text x="718" y="239" text-anchor="middle" class="sans node-sub">world size 1</text>
+  <text x="718" y="253" text-anchor="middle" class="sans node-sub">LocalTransport</text>
+
+  <rect x="796" y="202" width="124" height="60" rx="9" fill="#17283d" stroke="#58a6ff" stroke-width="1.6"/>
+  <text x="858" y="223" text-anchor="middle" class="mono node-title">split</text>
+  <text x="858" y="239" text-anchor="middle" class="sans node-sub">world = role total</text>
+  <text x="858" y="253" text-anchor="middle" class="sans node-sub">one role per rank</text>
+
+  <text x="788" y="298" text-anchor="middle" class="mono cmd">CoupledPairRunner::run(a, b)</text>
+  <text x="788" y="316" text-anchor="middle" class="sans node-sub">any other world size is rejected</text>
+
+  <!-- Footer -->
+  <text x="480" y="358" text-anchor="middle" class="sans subtitle">Exchanged data is an explicit contract (e.g. a solver's interface position), packed with Wire — never a serialization of solver state.</text>
+  <text x="480" y="374" text-anchor="middle" class="mono subtitle">crates/grass_multi · crates/grass_mpi/src/runtime.rs · examples/oscillator_mpmd · examples/oscillator_spmd</text>
+</svg>

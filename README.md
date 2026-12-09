@@ -130,6 +130,16 @@ fn exchange(
 
 Check out [`examples/oscillator_demo`](examples/oscillator_demo/README.md) and [`examples/oscillator_coupling_schemes`](examples/oscillator_coupling_schemes/README.md) to see explicit, staggered, and implicit sub-iteration loops in action.
 
+### Same coupling, any process layout
+
+The coupled solvers never assume where their partner lives. The same role code runs with both solvers in one process, as two separate MPI binaries (MPMD), or as one binary whose `[topology]` config decides at launch (SPMD). Only the transport carrying the exchange contract across the process boundary changes:
+
+<p align="center">
+  <img src="assets/grass_coupling_placement.svg" alt="One coupling, three process layouts: local (one process), MPMD (two binaries), and SPMD (one binary, topology TOML picks)" width="100%">
+</p>
+
+See [`examples/oscillator_mpmd`](examples/oscillator_mpmd/README.md) and [`examples/oscillator_spmd`](examples/oscillator_spmd/README.md) for runnable MPMD and SPMD launches.
+
 ---
 
 ## Pick Your Starting Point
