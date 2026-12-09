@@ -1,0 +1,133 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 564" width="960" height="564" role="img" aria-label="GRASS Simulation Ecosystem — Layered Dependency Architecture">
+  <defs>
+    <marker id="arrBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#58a6ff"/>
+    </marker>
+    <marker id="arrCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#39c5cf"/>
+    </marker>
+    <marker id="arrGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#3fb950"/>
+    </marker>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace; }
+      .title { font-size: 17px; font-weight: 700; fill: #f0f6fc; }
+      .subtitle { font-size: 11px; fill: #8b949e; }
+      .layer-label { font-size: 10px; font-weight: 700; letter-spacing: 1.2px; fill: #7d8590; }
+      .node-title { font-size: 13.5px; font-weight: 700; fill: #f0f6fc; }
+      .node-sub { font-size: 10.5px; fill: #9ca3af; }
+      .legend-txt { font-size: 10.5px; fill: #c9d1d9; }
+    </style>
+  </defs>
+
+  <!-- Outer background -->
+  <rect x="0" y="0" width="960" height="564" rx="14" fill="#0d1117"/>
+  <rect x="1" y="1" width="958" height="562" rx="13" fill="none" stroke="#21262d" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="26" y="32" class="sans title">GRASS Simulation Ecosystem</text>
+  <text x="26" y="49" class="sans subtitle">One-way Cargo dependency stack — every layer builds on GRASS without locking you into one physics method</text>
+
+  <!-- Legend row -->
+  <rect x="26" y="61" width="16" height="10" rx="3" fill="#17283d" stroke="#58a6ff" stroke-width="1.4"/>
+  <text x="48" y="70" class="sans legend-txt">Core Framework &amp; Substrates</text>
+
+  <rect x="236" y="61" width="16" height="10" rx="3" fill="#12303c" stroke="#39c5cf" stroke-width="1.4"/>
+  <text x="258" y="70" class="sans legend-txt">Core Physics (DIRT)</text>
+
+  <rect x="398" y="61" width="16" height="10" rx="3" fill="#132e23" stroke="#3fb950" stroke-width="1.4"/>
+  <text x="420" y="70" class="sans legend-txt">Experimental Public Methods (dev_*)</text>
+
+  <!-- ==================== LAYER 0: CORE FRAMEWORK ==================== -->
+  <rect x="24" y="84" width="912" height="84" rx="10" fill="#131922" stroke="#262c36" stroke-width="1"/>
+  <text x="38" y="102" class="mono layer-label">LAYER 0 — CORE FRAMEWORK</text>
+
+  <rect x="350" y="106" width="260" height="50" rx="9" fill="#17283d" stroke="#58a6ff" stroke-width="1.8"/>
+  <text x="480" y="128" text-anchor="middle" class="mono node-title">grass</text>
+  <text x="480" y="145" text-anchor="middle" class="sans node-sub">Scheduler · App · Plugins · I/O · MPI · Sub-Apps</text>
+
+  <!-- ==================== LAYER 1: SUBSTRATES ==================== -->
+  <rect x="24" y="186" width="912" height="88" rx="10" fill="#131922" stroke="#262c36" stroke-width="1"/>
+  <text x="38" y="204" class="mono layer-label">LAYER 1 — SUBSTRATES</text>
+
+  <rect x="170" y="212" width="250" height="50" rx="9" fill="#17283d" stroke="#58a6ff" stroke-width="1.6"/>
+  <text x="295" y="234" text-anchor="middle" class="mono node-title">soil</text>
+  <text x="295" y="251" text-anchor="middle" class="sans node-sub">Distributed Particles · Neighbor Search · MPI</text>
+
+  <rect x="540" y="212" width="250" height="50" rx="9" fill="#17283d" stroke="#58a6ff" stroke-width="1.6"/>
+  <text x="665" y="234" text-anchor="middle" class="mono node-title">field</text>
+  <text x="665" y="251" text-anchor="middle" class="sans node-sub">Distributed Meshes · Grids · Stencils</text>
+
+  <!-- Arrows L0 -> L1 -->
+  <line x1="435" y1="156" x2="320" y2="209" stroke="#58a6ff" stroke-width="1.6" marker-end="url(#arrBlue)"/>
+  <line x1="525" y1="156" x2="640" y2="209" stroke="#58a6ff" stroke-width="1.6" marker-end="url(#arrBlue)"/>
+
+  <!-- ==================== LAYER 2: PHYSICS TIERS ==================== -->
+  <rect x="24" y="294" width="912" height="104" rx="10" fill="#131922" stroke="#262c36" stroke-width="1"/>
+
+  <!-- Arrows L1 -> L2 (routed cleanly in the gutter between L1 & L2) -->
+  <path d="M 255 262 L 255 274 Q 255 280 247 280 L 151 280 Q 143 280 143 288 L 143 326" fill="none" stroke="#39c5cf" stroke-width="1.6" marker-end="url(#arrCyan)"/>
+  <path d="M 310 262 L 310 274 Q 310 280 318 280 L 345 280 Q 353 280 353 288 L 353 326" fill="none" stroke="#3fb950" stroke-width="1.5" marker-end="url(#arrGreen)"/>
+  <path d="M 345 262 L 345 270 Q 345 275 353 275 L 555 275 Q 563 275 563 283 L 563 326" fill="none" stroke="#3fb950" stroke-width="1.5" marker-end="url(#arrGreen)"/>
+  <path d="M 685 262 L 685 274 Q 685 280 693 280 L 798 280 Q 806 280 806 288 L 806 326" fill="none" stroke="#3fb950" stroke-width="1.5" marker-end="url(#arrGreen)"/>
+
+  <!-- Layer 2 label with subtle backing so it reads cleanly above lines -->
+  <rect x="34" y="299" width="218" height="16" rx="4" fill="#131922"/>
+  <text x="38" y="311" class="mono layer-label">LAYER 2 — PHYSICS SOLVERS</text>
+
+  <!-- dirt -->
+  <rect x="46" y="330" width="194" height="54" rx="9" fill="#12303c" stroke="#39c5cf" stroke-width="1.8"/>
+  <text x="143" y="353" text-anchor="middle" class="mono node-title">dirt</text>
+  <text x="143" y="371" text-anchor="middle" class="sans node-sub">Granular &amp; Bonded DEM</text>
+
+  <!-- dev_soil_peri -->
+  <rect x="256" y="330" width="194" height="54" rx="9" fill="#132e23" stroke="#3fb950" stroke-width="1.5"/>
+  <text x="353" y="353" text-anchor="middle" class="mono node-title">dev_soil_peri</text>
+  <text x="353" y="371" text-anchor="middle" class="sans node-sub">Peridynamics &amp; Fracture</text>
+
+  <!-- dev_soil_sph -->
+  <rect x="466" y="330" width="194" height="54" rx="9" fill="#132e23" stroke="#3fb950" stroke-width="1.5"/>
+  <text x="563" y="353" text-anchor="middle" class="mono node-title">dev_soil_sph</text>
+  <text x="563" y="371" text-anchor="middle" class="sans node-sub">Particle Fluids &amp; Granular SPH</text>
+
+  <!-- dev_field_efvm -->
+  <rect x="698" y="330" width="216" height="54" rx="9" fill="#132e23" stroke="#3fb950" stroke-width="1.5"/>
+  <text x="806" y="353" text-anchor="middle" class="mono node-title">dev_field_efvm</text>
+  <text x="806" y="371" text-anchor="middle" class="sans node-sub">Finite-Volume CFD &amp; Thermal</text>
+
+  <!-- ==================== LAYER 3: CROSS-SUBSTRATE COUPLING ==================== -->
+  <rect x="24" y="434" width="912" height="108" rx="10" fill="#131922" stroke="#262c36" stroke-width="1"/>
+
+  <!-- All horizontal routing stays cleanly in the open gutter y=396..428 -->
+  <!-- dirt -> dev_couple_dem_cfd -->
+  <path d="M 143 384 L 143 468" fill="none" stroke="#39c5cf" stroke-width="1.5" marker-end="url(#arrCyan)"/>
+  <!-- dev_soil_peri -> dev_couple_peri_cfd -->
+  <path d="M 353 384 L 353 416 Q 353 422 361 422 L 430 422 Q 438 422 438 430 L 438 468" fill="none" stroke="#3fb950" stroke-width="1.5" marker-end="url(#arrGreen)"/>
+  <!-- dev_soil_sph -> dev_couple_sph_cfd -->
+  <path d="M 563 384 L 563 410 Q 563 416 571 416 L 690 416 Q 698 416 698 424 L 698 468" fill="none" stroke="#3fb950" stroke-width="1.5" marker-end="url(#arrGreen)"/>
+
+  <!-- dev_field_efvm bus feeding all 3 couplers cleanly -->
+  <path d="M 806 384 L 806 468" fill="none" stroke="#3fb950" stroke-width="1.5" marker-end="url(#arrGreen)"/>
+  <path d="M 786 384 L 786 402 Q 786 408 778 408 L 528 408 Q 520 408 520 416 L 520 468" fill="none" stroke="#3fb950" stroke-width="1.4" marker-end="url(#arrGreen)"/>
+  <path d="M 766 384 L 766 394 Q 766 400 758 400 L 268 400 Q 260 400 260 408 L 260 468" fill="none" stroke="#3fb950" stroke-width="1.4" marker-end="url(#arrGreen)"/>
+
+  <!-- Layer 3 label with clean backing pill -->
+  <rect x="34" y="440" width="376" height="16" rx="4" fill="#131922"/>
+  <text x="38" y="452" class="mono layer-label">LAYER 3 — CROSS-SUBSTRATE COUPLING (grass_multi)</text>
+
+  <!-- dev_couple_dem_cfd -->
+  <rect x="86" y="472" width="234" height="54" rx="9" fill="#132e23" stroke="#3fb950" stroke-width="1.5"/>
+  <text x="203" y="495" text-anchor="middle" class="mono node-title">dev_couple_dem_cfd</text>
+  <text x="203" y="513" text-anchor="middle" class="sans node-sub">DEM ↔ CFD Fluidized Beds &amp; Roasters</text>
+
+  <!-- dev_couple_peri_cfd -->
+  <rect x="363" y="472" width="234" height="54" rx="9" fill="#132e23" stroke="#3fb950" stroke-width="1.5"/>
+  <text x="480" y="495" text-anchor="middle" class="mono node-title">dev_couple_peri_cfd</text>
+  <text x="480" y="513" text-anchor="middle" class="sans node-sub">Peridynamics ↔ CFD Fluid–Structure</text>
+
+  <!-- dev_couple_sph_cfd -->
+  <rect x="640" y="472" width="234" height="54" rx="9" fill="#132e23" stroke="#3fb950" stroke-width="1.5"/>
+  <text x="757" y="495" text-anchor="middle" class="mono node-title">dev_couple_sph_cfd</text>
+  <text x="757" y="513" text-anchor="middle" class="sans node-sub">SPH ↔ CFD Plume–Surface Interaction</text>
+</svg>

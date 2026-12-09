@@ -1,263 +1,186 @@
-# GRASS: General Rust App System Scheduler
+# GRASS
 
-**A Rust framework for building scientific simulation applications from typed
-state, scheduled systems, and reusable plugins.**
+### One Rust scheduler for particles, grids, PDEs, and coupled multiphysics.
+
+[![crates.io](https://img.shields.io/crates/v/grass_app.svg)](https://crates.io/crates/grass_app)
+[![docs.rs](https://docs.rs/grass_app/badge.svg)](https://docs.rs/grass_app)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
 <!-- disclaimer-banner -->
-> **Research-software status:** This ecosystem was created with heavy usage of
-> AI. GRASS, SOIL, and DIRT are the core architecture and DEM implementation;
-> repositories prefixed `dev_` are experimental method demonstrations outside
-> the author's domain expertise. Treat claims according to their linked evidence
-> and documented limitations. See [DISCLAIMER.md](DISCLAIMER.md).
+> *Research proof-of-concept built with heavy AI assistance to explore Bevy-style architecture for scientific simulation. GRASS, SOIL, and DIRT are the core stack; `dev_*` repos are experimental sandboxes. See [DISCLAIMER.md](DISCLAIMER.md).*
 <!-- /disclaimer-banner -->
 
-GRASS supplies the application structure around scientific algorithms. It does
-not prescribe particles, meshes, equations, or force laws. A solver defines its
-state as ordinary Rust types and its operations as ordinary functions; GRASS
-stores that state, injects it into systems, and executes those systems through an
-explicit lifecycle and schedule.
+---
 
-## What GRASS provides
+## What Can You Build With GRASS?
 
-- **Typed resources** for simulation state, accessed through `Res<T>` and
-  `ResMut<T>` system parameters.
-- **Scheduled systems** with phases, typed ordering, run conditions, loops,
-  branches, and scheduler states.
-- **Apps and lifecycle** covering organization, setup, repeated updates,
-  stopping, cleanup, and fallible error propagation.
-- **Plugins and plugin groups** for packaging capabilities, declaring
-  dependencies, validating contracts, and replacing defaults.
-- **TOML configuration and observability** with generated configuration metadata,
-  simulation clocks, run control, terminal output, and dumps.
-- **A shared MPI runtime** with single-process and MPI communication backends,
-  communicator lifecycle, and topology bootstrap for libraries built on GRASS.
-- **Optional sub-app composition** for applications that need several complete
-  scheduled components under one parent.
+Most scientific frameworks lock you into one worldview. **GRASS is physics-agnostic** and gives you the application backbone: typed state, explicit time-step schedules, swappable plugins, TOML configuration, MPI plumbing, and optional multi-solver composition.
 
-GRASS is useful when a scientific code is growing beyond one hard-coded loop:
-when capabilities need to be reused, replaced, tested independently, or assembled
-into several related applications.
+That means the **exact same scheduler** comfortably runs:
 
-## A complete application
+| Discretization | Built-in Example | Ecosystem Libraries |
+|---|---|---|
+| **Particles & Granular Mechanics** | [`verlet_minisolver`](examples/verlet_minisolver/README.md) | [SOIL](https://github.com/SueHeir/soil) → [DIRT](https://github.com/SueHeir/dirt) (DEM), `dev_soil_sph`, `dev_soil_peri` |
+| **Grids, Stencils & Linear Solvers** | [`heat_diffusion_1d`](examples/heat_diffusion_1d/README.md), [`matrix_free_poisson_cg`](examples/matrix_free_poisson_cg/README.md) | [FIELD](https://github.com/SueHeir/field) → `dev_field_efvm` |
+| **Coupled Multi-Solver Apps** | [`oscillator_coupling_schemes`](examples/oscillator_coupling_schemes/README.md), [`oscillator_mpmd`](examples/oscillator_mpmd/README.md) | `grass_multi` sub-apps (`dev_couple_*` sandboxes) |
+
+<p align="center">
+  <img src="assets/coffee_ibm_roaster_2d.gif" alt="2-D Particle-Resolved IBM Coffee Roaster built on GRASS + SOIL + FIELD + DIRT" width="100%">
+</p>
+<p align="center">
+  <em>Built on the GRASS ecosystem (<code>GRASS + SOIL + FIELD + DIRT</code>): a 2-D fluid-bed coffee roaster coupling hot-air fluid flow, vortex wakes, particle collisions, and roasting heat transfer on one scheduler.</em>
+</p>
+
+---
+
+## How GRASS Fits Together
+
+<p align="center">
+  <img src="assets/grass_architecture.svg" alt="GRASS Architecture and Public Ecosystem Stack" width="100%">
+</p>
+
+---
+
+## A 2-Minute Guided Tour
+
+In GRASS, you write normal Rust data structures (**Resources**) and normal Rust functions (**Systems**), then declare the order they run in (**Schedule**). Here is a complete 1-D spring-mass plugin:
 
 ```rust
 use grass_app::prelude::*;
 use grass_scheduler::prelude::*;
 
-#[derive(Debug, Clone, Copy)]
+// 1. Declare the phases of each time step
+#[derive(Clone, Copy, Debug, ScheduleSet)]
 enum Step {
-    Tick,
-    CheckDone,
+    UpdateVelocity,
+    UpdatePosition,
+    StopCondition,
 }
 
-impl ScheduleSet for Step {
-    fn to_index(&self) -> u32 {
-        match self {
-            Step::Tick => 0,
-            Step::CheckDone => 1,
-        }
-    }
-
-    fn name(&self) -> &'static str {
-        match self {
-            Step::Tick => "Tick",
-            Step::CheckDone => "CheckDone",
-        }
-    }
+// 2. Define your simulation state as ordinary structs
+struct Oscillator {
+    x: f64,
+    v: f64,
+    k: f64,
+    dt: f64,
+    step: u32,
 }
 
-struct Counter {
-    steps: u32,
+// 3. Write systems as plain functions—only request the state you touch
+fn kick(mut osc: ResMut<Oscillator>) {
+    let accel = -osc.k * osc.x;
+    osc.v += accel * osc.dt;
 }
 
-fn tick(mut counter: ResMut<Counter>) {
-    counter.steps += 1;
+fn drift(mut osc: ResMut<Oscillator>) {
+    osc.x += osc.v * osc.dt;
+    osc.step += 1;
 }
 
-fn check_done(counter: Res<Counter>, mut scheduler: ResMut<SchedulerManager>) {
-    if counter.steps >= 5 {
-        scheduler.state = SchedulerState::End;
+fn finish(osc: Res<Oscillator>, mut sm: ResMut<SchedulerManager>) {
+    if osc.step >= 200 {
+        sm.state = SchedulerState::End;
     }
 }
 
-struct CounterPlugin;
+// 4. Bundle everything into a reusable Plugin
+struct OscillatorPlugin;
 
-impl Plugin for CounterPlugin {
+impl Plugin for OscillatorPlugin {
     fn build(&self, app: &mut App) {
-        app.add_resource(Counter { steps: 0 })
-            .add_update_system(tick, Step::Tick)
-            .add_update_system(check_done, Step::CheckDone);
+        app.add_resource(Oscillator { x: 1.0, v: 0.0, k: 4.0, dt: 0.01, step: 0 })
+            .add_update_system(kick, Step::UpdateVelocity)
+            .add_update_system(drift, Step::UpdatePosition)
+            .add_update_system(finish, Step::StopCondition);
     }
 }
 
 fn main() {
     let mut app = App::new();
-    app.add_plugins(CounterPlugin);
-    app.start();
+    app.add_plugins(OscillatorPlugin);
+    app.start(); // organizes schedules → setup → update loop → cleanup
 }
 ```
 
-This is the runnable [`hello_app`](examples/hello_app/main.rs):
+### Need to couple two independent solvers?
 
-```console
-cargo run --example hello_app
+With `grass_multi`, a parent `App` can host two complete solver `App`s as **sub-apps** and exchange data between them using typed namespaces—without either solver knowing the other exists:
+
+```rust
+#[derive(Namespace)] struct SolverA;
+#[derive(Namespace)] struct SolverB;
+
+fn exchange(
+    a: MultiRes<OscillatorState, SolverA>,
+    b: MultiRes<OscillatorState, SolverB>,
+    mut a_peer: MultiResMut<PeerPosition, SolverA>,
+    mut b_peer: MultiResMut<PeerPosition, SolverB>,
+) {
+    a_peer.0 = b.x;
+    b_peer.0 = a.x;
+}
 ```
 
-The example is intentionally small, but it contains the complete model:
-resources hold state, systems transform it, schedules make execution order
-explicit, and plugins package reusable behavior.
+Check out [`examples/oscillator_demo`](examples/oscillator_demo/README.md) and [`examples/oscillator_coupling_schemes`](examples/oscillator_coupling_schemes/README.md) to see explicit, staggered, and implicit sub-iteration loops in action.
 
-## Programming model
+---
 
-### Resources make ownership visible
+## Pick Your Starting Point
 
-Shared application state is stored by Rust type. A system requests `Res<T>` for a
-shared read or `ResMut<T>` for an exclusive write. Those parameters are both the
-function's inputs and its access declaration; the scheduler supplies the actual
-resource borrows when the system runs.
+- **Just want to see it run?**
+  ```console
+  git clone https://github.com/SueHeir/grass && cd grass
+  cargo run --example hello_app
+  cargo run --example verlet_minisolver
+  cargo run --example heat_diffusion_1d
+  ```
+- **Adding GRASS to your own Rust project?**
+  ```toml
+  [dependencies]
+  grass_app       = "0.1.2"
+  grass_scheduler = "0.1.2"
 
-GRASS does not define scientific state such as particles or mesh fields. Those
-types remain owned by the solver library that understands them.
+  # Pick and choose optional infrastructure:
+  grass_io        = "0.1.2"   # TOML config, clocks, terminal output, dumps
+  grass_mpi       = "0.1.2"   # Single-process / MPI communicator runtime
+  grass_multi     = "0.1.2"   # Sub-apps & local/MPMD coupling
+  ```
+- **Looking for particles or meshes ready to go?**
+  - Particle storage, neighbor lists, & MPI halos → **[SOIL](https://github.com/SueHeir/soil)** (and DEM physics in **[DIRT](https://github.com/SueHeir/dirt)**)
+  - Mesh & grid substrate → **[FIELD](https://github.com/SueHeir/field)**
+- **Want to verify every example yourself?**
+  - Browse [`examples/VALIDATION.md`](examples/VALIDATION.md) for the full list of runnable validation suites and comparison plots.
 
-### Schedules make execution visible
+---
 
-A `ScheduleSet` commonly describes the ordered phases of one simulation step.
-Applications can also build schedule trees from sequences, loops, branches, and
-phases, then add typed `.before()` and `.after()` relationships where causal
-ordering matters.
+## Workspace Crates
 
-Execution within one process is deterministic by phase, namespace, explicit
-dependencies, and registration order. The scheduler does not dispatch systems
-concurrently within a rank. That is separate from distributed solver execution:
-`grass_mpi` provides a shared MPI lifecycle and `CommResource` abstraction so
-libraries built on GRASS can use the same launched MPI world, or split it into
-solver-local communicators, without each library independently owning MPI
-initialization and finalization. The library above GRASS still owns its actual
-parallel algorithm; for example, SOIL owns particle-domain decomposition,
-migration, and halo exchange across ranks.
-
-### Plugins make capabilities replaceable
-
-A plugin registers the resources and systems for one capability. Plugin groups
-provide useful defaults while allowing individual members to be disabled or
-replaced. Capability and dependency contracts can fail during preparation rather
-than producing a mysterious error halfway through a run.
-
-Configuration is declarative TOML, while behavior remains typed Rust. Extending
-a solver therefore means adding or replacing code that can be read, tested, and
-debugged without inventing a second simulation language.
-
-### Apps own the lifecycle
-
-An `App` organizes plugins, runs setup, advances the update schedule until a stop
-condition is reached, and performs cleanup. Fallible lifecycle APIs preserve
-structured errors and prevent updates from continuing after setup fails.
-
-Sub-apps are an optional extension of this model. They let a parent own several
-complete Apps and access their resources through namespaces without making
-either child depend on the other.
-
-## What is demonstrated
-
-Runnable examples and their acceptance criteria live together in the repository:
-
-| Example | Demonstrates |
+| Crate | What it gives you |
 |---|---|
-| [`hello_app`](examples/hello_app/README.md) | Minimal App lifecycle and scheduled execution |
-| [`verlet_minisolver`](examples/verlet_minisolver/README.md) | Explicit time integration assembled from resources and systems |
-| [`heat_diffusion_1d`](examples/heat_diffusion_1d/README.md) | Mesh-style updates checked against an analytical result |
-| [`matrix_free_poisson_cg`](examples/matrix_free_poisson_cg/README.md) | Iterative global solve and convergence history |
-| [`typed_system_labels`](examples/typed_system_labels/README.md) | Typed ordering, dependencies, and failure diagnostics |
-| [`fallible_lifecycle`](examples/fallible_lifecycle/README.md) | Setup-error propagation, update short-circuiting, and cleanup |
-| [`observed_oscillator`](examples/observed_oscillator/README.md) | Configuration, clocks, terminal output, and dumps |
+| [`grass_app`](crates/grass_app/README.md) | `App`, lifecycle management, `Plugin` / `PluginGroup`, & fallible setup/cleanup |
+| [`grass_scheduler`](crates/grass_scheduler/README.md) | Typed `Res`/`ResMut` storage, phase ordering, run conditions, loops, & states |
+| [`grass_derive`](crates/grass_derive/README.md) | Proc-macros: `ScheduleSet`, `StageEnum`, `Namespace`, & `ConfigDescription` |
+| [`grass_io`](crates/grass_io/README.md) | Self-documenting TOML configs, clocks, stop conditions, & dump scheduling |
+| [`grass_mpi`](crates/grass_mpi/README.md) | Shared MPI / single-rank communication traits and topology bootstrap |
+| [`grass_multi`](crates/grass_multi/README.md) | Multi-solver sub-apps, typed namespaces, and MPMD/SPMD orchestration |
 
-The complete evidence index is [Example Validation](examples/VALIDATION.md).
-These checks validate framework behavior and the particular examples; they do
-not validate physics packages built on GRASS.
+---
 
-## Where GRASS fits—and where it does not
+## Good to Know Before You Dive In
 
-GRASS is a good fit when a code can expose typed state and decompose its work
-into scheduled operations. It may be unnecessary for a permanently small,
-single-purpose calculation, and it cannot make an existing closed program
-modular without that program exposing a useful library boundary.
+GRASS tries to be upfront about what it handles—and what it deliberately leaves to you:
 
-Current limitations include:
+- **Your physics, your parallelism.** `grass_scheduler` orders systems cleanly within each rank; it doesn't hide MPI decomposition or magically parallelize arbitrary loops.
+- **Runtime borrow checking.** Conflicting `ResMut<T>` borrows are caught cleanly during schedule setup or execution rather than at compile time.
+- **Coupling plumbing ≠ physics validation.** `grass_multi` makes exchanging fields between solvers clean and reproducible, while numerical stability and conservation remain the job of the coupled model.
+- **CPU-first.** GPU host/device coherence traits exist and are tested, though production GPU execution is still future work.
 
-- GRASS does not decide how a scientific problem is partitioned or parallelized.
-  Its scheduler orders systems within each rank, while `grass_mpi` supplies the
-  common MPI runtime and communicator resources used by parallel libraries such
-  as SOIL.
-- Resource borrowing is runtime-checked, so some access errors appear during
-  preparation or execution rather than at compile time.
-- MPI and sub-app infrastructure are framework capabilities, not evidence that
-  an arbitrary multiphysics combination is scientifically valid.
-- Host/device coherence has interfaces and tests, not a demonstrated production
-  GPU backend.
+---
 
-## Install and run
+## Get Involved
 
-You need stable [Rust](https://rustup.rs/). Clone the repository and run the
-smallest examples:
-
-```console
-git clone https://github.com/SueHeir/grass
-cd grass
-cargo run --example hello_app
-cargo run --example verlet_minisolver
-cargo run --example heat_diffusion_1d
-```
-
-GRASS is a library workspace. Applications can depend only on the pieces they
-need:
-
-```toml
-[dependencies]
-grass_app       = { git = "https://github.com/SueHeir/grass", tag = "v0.1.1" }
-grass_scheduler = { git = "https://github.com/SueHeir/grass", tag = "v0.1.1" }
-
-# Optional infrastructure
-grass_io        = { git = "https://github.com/SueHeir/grass", tag = "v0.1.1" }
-grass_mpi       = { git = "https://github.com/SueHeir/grass", tag = "v0.1.1" }
-grass_multi     = { git = "https://github.com/SueHeir/grass", tag = "v0.1.1" }
-```
-
-Start with the runnable [`hello_app`](examples/hello_app/README.md) and
-[`verlet_minisolver`](examples/verlet_minisolver/README.md) examples.
-
-## Crate map
-
-| Crate | Role |
-|---|---|
-| [`grass_app`](crates/grass_app/README.md) | `App`, lifecycle, plugins, groups, and capability validation |
-| [`grass_scheduler`](crates/grass_scheduler/README.md) | Typed resources and systems, schedule trees, ordering, conditions, and states |
-| [`grass_derive`](crates/grass_derive/README.md) | Derives for schedules, stages, namespaces, and configuration metadata |
-| [`grass_io`](crates/grass_io/README.md) | TOML configuration, clocks, run control, terminal output, and dumps |
-| [`grass_mpi`](crates/grass_mpi/README.md) | Single-process and MPI communication backends and topology bootstrap |
-| [`grass_multi`](crates/grass_multi/README.md) | Optional sub-apps, namespaced access, and local or distributed orchestration |
-
-Runnable guidance lives beside the examples. Public API, scheduling, MPI, and
-composition details live in the crate READMEs and Rust documentation.
-
-## Ecosystem
-
-The three core repositories form a one-way dependency stack:
-
-```text
-GRASS   scientific application framework
-  └── SOIL   distributed particle infrastructure
-        └── DIRT   discrete-element-method physics and applications
-```
-
-- [SOIL](https://github.com/SueHeir/soil) adds particle storage, spatial
-  algorithms, and distributed-memory communication.
-- [DIRT](https://github.com/SueHeir/dirt) adds granular and bonded-particle DEM
-  physics with an explicit validation ledger.
-
-Because the layers expose typed state and scheduled behavior, they can also be
-used in larger composed applications. Those application-specific exchanges and
-their scientific validation belong outside the core responsibilities above.
+Whether you're a computational physicist tired of monolithic codebases, a Rust developer curious about scientific computing, or someone who just wants to test-drive a crazy multiphysics idea—jump into the issues or examples and say hi!
 
 ## License
 
-MIT OR Apache-2.0
+Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
