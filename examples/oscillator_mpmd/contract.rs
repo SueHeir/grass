@@ -1,9 +1,5 @@
-#![allow(dead_code)] // Each MPMD binary compiles this shared local-replay helper.
-//! Shared composition for the two MPMD oscillator binaries and its local replay.
-//!
-//! The solver library owns `OscillatorState` and `PeerPosition`.  This example
-//! owns `RemotePosition`, the narrow wire exchange contract: no solver-private
-//! state crosses the process boundary.
+#![allow(dead_code)]
+//! Shared composition for the two-binary MPMD oscillator and local replay.
 
 use grass_app::prelude::*;
 use grass_io::Config;
@@ -24,8 +20,7 @@ struct Case {
     steps: usize,
 }
 
-/// The complete, versioned-in-place exchange contract for this example.
-/// Only the position used by the interface spring is mirrored remotely.
+/// Wire-exchanged peer position.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RemotePosition(pub f64);
 
@@ -61,8 +56,7 @@ pub struct PairResult {
     pub b: SideResult,
 }
 
-/// One completed coupling iteration, retained by the example runner so a
-/// transport implementation can be compared over its whole trajectory.
+/// Full trajectory and final state of a local pair replay.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PairTrace {
     pub result: PairResult,
@@ -107,16 +101,11 @@ impl ScheduleSet for Phase {
 }
 
 fn export_before_remote_tick(world: Multi) {
-    // The mirror sends its own resource cell, so copy the just-advanced local
-    // solver export before ticking it.  This is deliberately separate from
-    // solver state and from the import below.
     let position = world.expect_read::<OscillatorState>(LOCAL).x;
     world.expect_write::<RemotePosition>(REMOTE).0 = position;
 }
 
 fn import_after_remote_tick(world: Multi) {
-    // The receive pump has just overwritten the remote mirror.  The solver
-    // consumes this value on its next local tick.
     let peer = world.expect_read::<RemotePosition>(REMOTE).0;
     world.expect_write::<PeerPosition>(LOCAL).0 = peer;
 }
@@ -152,16 +141,11 @@ fn put<T: Copy + 'static>(parent: &mut App, subapp: &str, value: T) {
         .expect("resource type") = value;
 }
 
-/// Build one independent binary's parent: local solver plus remote mirror.
-/// Setup sends the initial export and receives the initial peer value; fixed
-/// `steps` is the shared termination contract, so neither rank waits for an
-/// out-of-band stop message.
+/// Builds one binary's parent app (local solver plus remote mirror) and returns `(app, steps)`.
 pub fn build_side<Tr: Transport + 'static>(name: &str, transport: Tr) -> (App, usize) {
     let mut parent = App::new();
     parent.add_resource(Config::from_str(include_str!("config.toml")));
     let steps = Config::load::<Case>(&mut parent, "case").steps;
-    // The parent config remains declarative.  Unlike the local sub-App name,
-    // its `a`/`b` table selects this binary's physical initial condition.
     let solver_config = Config::from_str(include_str!("config.toml")).for_subapp(name, None);
     let mut solver = App::new();
     solver.add_resource(solver_config);
@@ -175,8 +159,6 @@ pub fn build_side<Tr: Transport + 'static>(name: &str, transport: Tr) -> (App, u
         .recv_each_iter::<RemotePosition>()
         .finish();
 
-    // Initialise the setup export from the local solver.  The reciprocal
-    // receive establishes the same peer_x0 that the in-process case uses.
     let initial = get::<OscillatorState>(&parent, LOCAL).x;
     assert_eq!(
         get::<PeerPosition>(&parent, LOCAL).0,
@@ -197,9 +179,7 @@ pub fn run_side_with_trace<Tr: Transport + 'static>(
 ) -> (SideResult, Vec<SideResult>) {
     let (mut parent, steps) = build_side(name, transport);
     parent.prepare();
-    // Unlike a parent App's scheduler setup, sub-App preparation is lazy.
-    // Complete this mirror's declared setup exchange before the first local
-    // tick, without advancing either solver or consuming an iteration slot.
+    // Sub-app preparation is lazy; run the mirror setup exchange before the first tick.
     parent
         .get_mut_resource(TypeId::of::<SubApps>())
         .expect("registered sub-apps")
@@ -225,14 +205,12 @@ pub fn run_side<Tr: Transport + 'static>(name: &str, transport: Tr) -> SideResul
     run_side_with_trace(name, transport).0
 }
 
-/// In-process reference using the exact same `RemotePosition` wire contract
-/// and parent schedule, with `LocalTransport` replacing MPI.
+/// Runs the in-process `LocalTransport` reference and returns its final state.
 pub fn run_local_pair() -> PairResult {
     run_local_pair_trace().result
 }
 
-/// Replay both MPMD parents with `LocalTransport`, preserving every completed
-/// coupling step for comparison with the independently written recurrence.
+/// Runs both MPMD parents over `LocalTransport` and returns the full step trace.
 pub fn run_local_pair_trace() -> PairTrace {
     let (a_transport, b_transport) = LocalTransport::pair();
     let a = thread::spawn(move || run_side_with_trace(A, a_transport));

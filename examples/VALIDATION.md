@@ -1,7 +1,7 @@
 # Example Validation
 
 Validated examples commit their result plots beside the runnable example so they
-render in Gitea:
+render alongside the repository documentation:
 
 - [`routed_mpi_oracle_parity`](routed_mpi_oracle_parity/README.md) embeds
   [`plots/routed_mpi_oracle_parity.png`](routed_mpi_oracle_parity/plots/routed_mpi_oracle_parity.png),
@@ -27,7 +27,7 @@ render in Gitea:
   [`plots/local_contract_comparison.png`](oscillator_mpmd/plots/local_contract_comparison.png),
   comparing all four components of the complete in-process `LocalTransport`
   state trajectory of the two-binary exchange contract with an independently
-  implemented explicit recurrence.  Its CI MPMD launch records both binary
+  implemented explicit recurrence.  Its MPMD launch (`run_mpmd.sh`) records both binary
   traces and compares the full MPI state vector with that same recurrence;
   bit fingerprints have a documented heterogeneous-floating-point warning
   policy.

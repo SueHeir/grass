@@ -1,8 +1,4 @@
-//! Four parent-side coupling schedules for the unchanged oscillator library.
-//!
-//! The executable deliberately makes no claim that a converged Picard solve
-//! removes the time-discretisation error of the library's semi-implicit Euler
-//! step.  It measures every policy against the analytic coupled normal mode.
+//! Four parent-side coupling schedules compared against the exact coupled normal mode.
 
 use std::any::TypeId;
 
@@ -93,7 +89,7 @@ fn set_dt(subs: &SubApps, h: f64) {
     }
 }
 fn energy(p: Pair) -> f64 {
-    // Parameters are fixed in the declarative case below: m=1, k=1, kc=2000.
+    // Fixed case parameters from config.toml: m = 1, k = 1, kc = 2000.
     0.5 * (p.a.v.powi(2) + p.b.v.powi(2))
         + 0.5 * (p.a.x.powi(2) + p.b.x.powi(2))
         + 1000.0 * (p.a.x - p.b.x).powi(2)
@@ -115,9 +111,6 @@ fn publish(subs: &SubApps, target: &str, source: OscillatorState) {
     put(subs, target, PeerPosition(port.position.0));
 }
 
-// Conventional serial CSS: B consumes A's newly exported value, while A has
-// consumed B's value from the beginning of the macro window.  The asymmetry is
-// intentional: it is the exchange/schedule policy being compared.
 fn css_step(subs: &mut SubApps, old: Pair) {
     publish(subs, A, old.b);
     subs.tick(A);
@@ -125,8 +118,6 @@ fn css_step(subs: &mut SubApps, old: Pair) {
     subs.tick(B);
 }
 
-// One Jacobi fixed-point sweep.  Every sweep starts from the saved state, so
-// only the interface guess changes; no provisional solver state accumulates.
 fn picard_sweep(subs: &mut SubApps, start: Pair, guess: Pair) -> Pair {
     restore(subs, start);
     publish(subs, A, guess.b);
@@ -151,8 +142,6 @@ fn solve_picard(
             return Ok((candidate, iteration, last_residual));
         }
         if relaxed {
-            // Fixed under-relaxation (0 < omega < 1), not the case-specific
-            // cancellation value.  It damps the alternating Picard mode.
             guess.a.x += c.relaxation * (candidate.a.x - guess.a.x);
             guess.b.x += c.relaxation * (candidate.b.x - guess.b.x);
         } else {
@@ -183,9 +172,6 @@ fn report(
     }
 }
 
-// Machine-readable scientific trace consumed by the example sweep.  Keeping
-// it here makes the reported histories come from the same schedule execution
-// as the summary, rather than from a reconstructed implementation.
 fn trace(name: &str, step: usize, dt: f64, solve: (usize, f64, bool), p: Pair, e0: f64) {
     let (iterations, residual, accepted) = solve;
     println!(
@@ -292,9 +278,6 @@ fn adaptive() -> Report {
             Err(r) => {
                 max_r = max_r.max(r);
                 rejects += 1;
-                // A rejected attempt has no trajectory state, but its
-                // residual, iteration cap, and proposed dt are evidence for
-                // the adaptive decision.
                 trace(
                     "adaptive_retry",
                     step + 1,
@@ -322,8 +305,7 @@ fn adaptive() -> Report {
     )
 }
 
-// Independent physical reference: the antisymmetric initial state has the
-// exact normal mode omega=sqrt((k+2kc)/m)=sqrt(4001).
+// Antisymmetric normal mode: omega = sqrt((k + 2*kc) / m) = sqrt(4001).
 fn exact(t: f64) -> Pair {
     let omega = 4001_f64.sqrt();
     let x = (omega * t).cos();

@@ -13,5 +13,5 @@ The recorded result is PASS.
 ## Run
 
 ```bash
-../../automation/bin/run-bench.sh examples/fallible_lifecycle
+python3 examples/fallible_lifecycle/sweep.py
 ```

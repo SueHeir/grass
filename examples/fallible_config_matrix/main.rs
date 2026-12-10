@@ -1,6 +1,4 @@
 //! Typed config/startup diagnostics without a process exit.
-//!
-//! Run with `cargo run --example fallible_config_matrix`.
 
 use grass_app::App;
 use grass_io::{Config, ConfigError, MultiIoExt};

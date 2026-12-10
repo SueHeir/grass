@@ -3,7 +3,6 @@ mod contract;
 use grass_multi::MpiInterCommTransport;
 
 fn main() {
-    // This tiny one-rank binary has no intra-app MPI backend to initialize.
     assert_eq!(
         grass_mpi::world_size(),
         2,

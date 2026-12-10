@@ -1,15 +1,5 @@
-#![allow(dead_code)] // The single binary uses one of the two composition paths per launch.
-//! Shared composition for the single-binary SPMD oscillator and its local replay.
-//!
-//! This is the same coupled-oscillator exchange contract as the MPMD example,
-//! with one deliberate difference: **nothing here decides whether the two roles
-//! run in one process or one-per-rank.** That decision is made entirely by the
-//! declarative `[topology]` table (see `main.rs`), so the composition below is
-//! byte-identical between the serial local run and the MPI role split.
-//!
-//! The solver library owns `OscillatorState` and `PeerPosition`. This example
-//! owns `RemotePosition`, the narrow wire exchange contract: no solver-private
-//! state crosses the process boundary.
+#![allow(dead_code)]
+//! Shared composition for the single-binary SPMD oscillator.
 
 use grass_app::prelude::*;
 use grass_io::Config;
@@ -29,8 +19,7 @@ struct Case {
     steps: usize,
 }
 
-/// The complete, versioned-in-place exchange contract for this example.
-/// Only the position used by the interface spring is mirrored remotely.
+/// Wire-exchanged peer position.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RemotePosition(pub f64);
 
@@ -77,30 +66,12 @@ impl PairResult {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, ScheduleSet)]
 enum Phase {
     TickLocal,
     ExportBeforeRemoteTick,
     TickRemote,
     ImportAfterRemoteTick,
-}
-impl ScheduleSet for Phase {
-    fn to_index(&self) -> u32 {
-        match self {
-            Self::TickLocal => 0,
-            Self::ExportBeforeRemoteTick => 1,
-            Self::TickRemote => 2,
-            Self::ImportAfterRemoteTick => 3,
-        }
-    }
-    fn name(&self) -> &'static str {
-        match self {
-            Self::TickLocal => "TickLocal",
-            Self::ExportBeforeRemoteTick => "ExportBeforeRemoteTick",
-            Self::TickRemote => "TickRemote",
-            Self::ImportAfterRemoteTick => "ImportAfterRemoteTick",
-        }
-    }
 }
 
 fn export_before_remote_tick(world: Multi) {
@@ -144,10 +115,7 @@ fn put<T: Copy + 'static>(parent: &mut App, subapp: &str, value: T) {
         .expect("resource type") = value;
 }
 
-/// Build one role's parent App: local solver plus remote mirror. `config_str`
-/// is the whole declarative document; the `a`/`b` sub-table selects this role's
-/// physical initial condition. Fixed `steps` is the shared termination
-/// contract, so neither role waits for an out-of-band stop message.
+/// Builds one role's parent app (local solver plus remote mirror) and returns `(app, steps)`.
 pub fn build_side<Tr: Transport + 'static>(
     name: &str,
     transport: Tr,
@@ -190,9 +158,7 @@ pub fn run_side_with_trace<Tr: Transport + 'static>(
 ) -> (SideResult, Vec<SideResult>) {
     let (mut parent, steps) = build_side(name, transport, config_str);
     parent.prepare();
-    // Sub-App preparation is lazy: complete this mirror's declared setup
-    // exchange before the first local tick, without advancing either solver or
-    // consuming an iteration slot.
+    // Sub-app preparation is lazy; run the mirror setup exchange before the first tick.
     parent
         .get_mut_resource(TypeId::of::<SubApps>())
         .expect("registered sub-apps")

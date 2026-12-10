@@ -66,8 +66,6 @@ fn build_parent(port_based: bool) -> App {
     });
     parent.add_update_system(tick_subapp(A::NAME, 1), Phase::TickA);
     if port_based {
-        // The application owns these two directional contracts; the library only
-        // exports PositionPort<Source>, not either peer's private state type.
         parent.add_port::<PositionPort<A>>();
         parent.add_port::<PositionPort<B>>();
         parent.add_update_system(
@@ -97,8 +95,6 @@ fn build_parent(port_based: bool) -> App {
             Phase::Couple,
         );
     } else {
-        // Experimental, tightly-bound composition: this app names both
-        // instances' concrete resources through compile-time namespaces.
         parent.add_update_system(direct_exchange, Phase::Couple);
     }
     parent.add_update_system(tick_subapp(B::NAME, 1), Phase::TickB);

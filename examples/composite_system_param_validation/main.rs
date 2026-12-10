@@ -1,6 +1,4 @@
 //! Composite `SystemParam` preparation validation matrix.
-//!
-//! Run with `cargo run --example composite_system_param_validation`.
 
 use grass_scheduler::prelude::*;
 use std::any::{Any, TypeId};
@@ -22,13 +20,10 @@ impl ScheduleSet for Update {
     }
 }
 
-/// A simulation-agnostic resource whose nested state is checked before execution.
 struct Contract {
     enabled: bool,
 }
 
-/// A composite parameter that delegates retrieval to `Res<Contract>` and adds its
-/// own startup contract validation.
 struct CheckedContract<'a>(Res<'a, Contract>);
 
 impl SystemParam for CheckedContract<'_> {
