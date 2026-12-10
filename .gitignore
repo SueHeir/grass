@@ -10,3 +10,7 @@ examples/*/out/
 
 # local knowledge-graph tooling output
 graphify-out/
+
+# Lean 4 / Lake build cache
+proof/.lake/
+

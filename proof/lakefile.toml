@@ -1,0 +1,6 @@
+name = "GrassProof"
+version = "0.1.0"
+defaultTargets = ["GrassProof"]
+
+[[lean_lib]]
+name = "GrassProof"
