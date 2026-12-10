@@ -245,6 +245,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "requires host filesystem")]
     fn raw_frame_writer_writes_bytes() {
         let dir = std::env::temp_dir().join("grass_io_dump_test");
         std::fs::remove_dir_all(&dir).ok();

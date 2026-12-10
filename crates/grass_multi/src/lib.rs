@@ -8,7 +8,6 @@ mod physics;
 mod port;
 mod relax;
 mod remote;
-#[cfg(feature = "mpi")]
 mod role_exchange;
 #[cfg(feature = "mpi")]
 mod routed_exchange;
@@ -34,7 +33,8 @@ pub use remote::{
     RemoteResourceCoherence, RemoteTransportError, RemoteUnpackError,
 };
 #[cfg(feature = "mpi")]
-pub use role_exchange::{MpiRoleExchange, RoleExchange, RoleExchangeError, SinglePeerTransport};
+pub use role_exchange::MpiRoleExchange;
+pub use role_exchange::{RoleExchange, RoleExchangeError, SinglePeerTransport};
 #[cfg(feature = "mpi")]
 pub use routed_exchange::{
     CouplingEpoch, EntityId, ReceivedPayload, RoutedExchangeError, RoutedPayload,

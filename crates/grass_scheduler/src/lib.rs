@@ -768,6 +768,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "requires host filesystem")]
     fn system_group_dot_output_contains_subgraph() {
         let mut scheduler = Scheduler::default();
         scheduler.suppress_warnings = true;
@@ -898,5 +899,99 @@ mod tests {
         scheduler.organize_systems();
         scheduler.run();
         assert_eq!(scheduler.get_resource_ref::<MyResource>().unwrap().0, 2);
+    }
+
+    #[test]
+    fn res_resmut_local_disjoint_shared_and_nested_borrows() {
+        struct A(i32);
+        struct B(Vec<i32>);
+        struct C(i32);
+        struct Absent;
+
+        fn consume_handles(
+            a1: Res<A>,
+            a2: Res<A>,
+            mut b: ResMut<B>,
+            c: Option<Res<C>>,
+            absent: Option<ResMut<Absent>>,
+            mut loc1: Local<i32>,
+            mut loc2: Local<i32>,
+        ) {
+            assert!(absent.is_none());
+            let c_val = c.as_ref().map(|r| r.0).unwrap_or(0);
+            *loc1 += a1.0 + a2.0;
+            *loc2 += c_val;
+            let b_ref: &B = &b;
+            let prev_len = b_ref.0.len();
+            b.0.push(*loc1 + *loc2 + prev_len as i32);
+            // Re-read shared handles after mutating disjoint ResMut and Locals.
+            assert_eq!(a1.0, a2.0);
+        }
+
+        fn cond_read(a: Res<A>, mut calls: Local<u32>) -> bool {
+            *calls += 1;
+            a.0 > 0 && *calls <= 2
+        }
+
+        let mut scheduler = Scheduler::default();
+        scheduler.add_resource(A(5));
+        scheduler.add_resource(B(Vec::new()));
+        scheduler.add_resource(C(3));
+        let group = SystemGroup::new("nested")
+            .add_system(consume_handles, GroupPhase::First)
+            .loop_while(cond_read, 4);
+        scheduler.add_update_system(group, CustomSchedule::PhaseA);
+        scheduler.add_scheduler_manager();
+        scheduler.organize_systems();
+        scheduler.run();
+
+        let b = scheduler.get_resource_ref::<B>().unwrap();
+        assert_eq!(b.0, vec![13, 27, 41]);
+    }
+
+    #[test]
+    fn res_resmut_local_release_borrows_on_panic_unwind() {
+        fn panicking_sys(a: Res<MyResource>, mut b: ResMut<ExecutionLog>, mut loc: Local<u32>) {
+            *loc += 1;
+            b.0.push("before_panic");
+            if a.0 == 1 {
+                panic!("intentional unwind while holding Res/ResMut/Local");
+            }
+        }
+
+        let mut scheduler = Scheduler::default();
+        scheduler.add_resource(MyResource(1));
+        scheduler.add_resource(ExecutionLog(Vec::new()));
+        scheduler.add_update_system(panicking_sys, TestSchedule::Force);
+        scheduler.organize_systems();
+
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            scheduler.run();
+        }));
+        assert!(res.is_err());
+
+        // Borrows must be cleanly released after unwind; mutating and re-running must succeed.
+        scheduler.get_resource_mut::<MyResource>().unwrap().0 = 2;
+        scheduler.run();
+        assert_eq!(
+            scheduler.get_resource_ref::<ExecutionLog>().unwrap().0,
+            vec!["before_panic", "before_panic"]
+        );
+    }
+
+    #[test]
+    fn res_and_resmut_same_resource_conflict_panics_cleanly() {
+        fn conflicting(_r: Res<MyResource>, _w: ResMut<MyResource>) {}
+
+        let mut scheduler = Scheduler::default();
+        scheduler.add_resource(MyResource(7));
+        scheduler.add_update_system(conflicting, TestSchedule::Force);
+        scheduler.organize_systems();
+
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            scheduler.run();
+        }));
+        assert!(res.is_err());
+        assert_eq!(scheduler.get_resource_ref::<MyResource>().unwrap().0, 7);
     }
 }
