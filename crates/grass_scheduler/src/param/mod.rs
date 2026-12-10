@@ -6,8 +6,6 @@ use std::collections::{HashMap, VecDeque};
 use std::marker::PhantomData;
 use std::ops::{Deref, DerefMut};
 
-// ─── System macro ─────────────────────────────────────────────────────────────
-
 macro_rules! impl_system {
     ($($params:ident),*) => {
         #[allow(non_snake_case, unused)]
@@ -87,8 +85,6 @@ macro_rules! impl_into_system {
         }
     }
 }
-
-// ─── Condition macro ──────────────────────────────────────────────────────────
 
 macro_rules! impl_condition {
     ($($params:ident),*) => {
@@ -172,15 +168,10 @@ macro_rules! impl_into_condition {
     }
 }
 
-// ─── SystemParam ──────────────────────────────────────────────────────────────
-
-// ANCHOR: SystemParam
-/// How a [`SystemParam`] accesses its resource — surfaced to the scheduler so it
-/// can mediate host↔device coherence (see `CoherenceRegistry`). `Res` reads,
-/// `ResMut` writes, `Local` and resource-free params access nothing.
+/// Resource access kind reported by a [`SystemParam`] for coherence mediation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccessKind {
-    /// Does not access a shared resource (e.g. [`Local`]).
+    /// No shared resource access (e.g. [`Local`]).
     None,
     /// Shared read access ([`Res`], `Option<Res>`).
     Read,
@@ -188,13 +179,9 @@ pub enum AccessKind {
     Write,
 }
 
-/// Types that can be injected as parameters into system functions.
-///
-/// Implementors define how to retrieve a value from the scheduler's resource storage.
-/// Built-in implementations include [`Res<T>`], [`ResMut<T>`], [`Local<T>`], and
-/// their `Option<_>` wrappers.
+/// Dependency-injected parameter retrieved from scheduler resource storage.
 pub trait SystemParam {
-    /// The concrete type returned by [`retrieve`](Self::retrieve) for a given lifetime.
+    /// Concrete parameter type bound to the borrow lifetime `'new`.
     type Item<'new>;
 
     /// Extracts this parameter from scheduler storage.
@@ -204,36 +191,27 @@ pub trait SystemParam {
         local: &'r RefCell<Option<Box<dyn Any>>>,
     ) -> Self::Item<'r>;
 
-    /// Returns the [`TypeId`] and human-readable name of the resource this param needs,
-    /// or `None` if it doesn't require a resource (e.g., [`Local`]).
+    /// Returns the [`TypeId`] and type name of the required resource, or `None` for resource-free parameters.
     fn resource_type_id() -> Option<(TypeId, &'static str)> {
         None
     }
 
-    /// Returns `true` if this parameter is optional (won't cause a validation error
-    /// when the resource is missing). Used by `Option<Res<T>>` and `Option<ResMut<T>>`.
+    /// Returns `true` if a missing resource is allowed rather than a validation error.
     fn is_optional() -> bool {
         false
     }
 
-    /// How this param accesses its resource (read/write/none). Defaults to `None`
-    /// so resource-free params (e.g. [`Local`]) report no access; `Res`/`ResMut`
-    /// and their `Option` wrappers override it.
+    /// Returns how this parameter accesses its resource.
     fn access_kind() -> AccessKind {
         AccessKind::None
     }
 
-    /// Performs parameter-specific validation once resources have been resolved.
-    ///
-    /// Composite parameters can use this hook to validate state nested inside a
-    /// resource, while ordinary resource parameters retain the default no-op.
+    /// Validates parameter-specific invariants after resource indices are resolved.
     fn validate(_resources: &[RefCell<Box<dyn Any>>], _index: usize) -> Vec<String> {
         Vec::new()
     }
 }
-// ANCHOR_END: SystemParam
 
-// ANCHOR: ResSystemParam
 impl<'res, T: 'static> SystemParam for Res<'res, T> {
     type Item<'new> = Res<'new, T>;
     fn retrieve<'r>(
@@ -254,9 +232,7 @@ impl<'res, T: 'static> SystemParam for Res<'res, T> {
         AccessKind::Read
     }
 }
-// ANCHOR_END: ResSystemParam
 
-// ANCHOR: ResMutSystemParam
 impl<'res, T: 'static> SystemParam for ResMut<'res, T> {
     type Item<'new> = ResMut<'new, T>;
     fn retrieve<'r>(
@@ -277,20 +253,12 @@ impl<'res, T: 'static> SystemParam for ResMut<'res, T> {
         AccessKind::Write
     }
 }
-// ANCHOR_END: ResMutSystemParam
 
-// ─── Res / ResMut / Local ─────────────────────────────────────────────────────
-
-// ANCHOR: Res
-/// Shared immutable reference to resource `T`, injected into systems.
-///
-/// The downcast from `Box<dyn Any>` happens once at construction (in `retrieve`).
-/// `Deref` then uses the cached pointer — no virtual calls in hot loops.
+/// Shared immutable reference to resource `T` injected into a system.
 pub struct Res<'a, T: 'static> {
     _guard: Ref<'a, Box<dyn Any>>,
     ptr: *const T,
 }
-// ANCHOR_END: Res
 
 impl<T: 'static> Deref for Res<'_, T> {
     type Target = T;
@@ -302,11 +270,7 @@ impl<T: 'static> Deref for Res<'_, T> {
     }
 }
 
-// ANCHOR: ResMut
-/// Exclusive mutable reference to resource `T`, injected into systems.
-///
-/// The downcast from `Box<dyn Any>` happens once at construction (in `retrieve`).
-/// `Deref`/`DerefMut` then use the cached pointer — no virtual calls in hot loops.
+/// Exclusive mutable reference to resource `T` injected into a system.
 pub struct ResMut<'a, T: 'static> {
     _guard: RefMut<'a, Box<dyn Any>>,
     ptr: *mut T,
@@ -328,7 +292,6 @@ impl<T: 'static> DerefMut for ResMut<'_, T> {
         unsafe { &mut *self.ptr }
     }
 }
-// ANCHOR_END: ResMut
 
 /// Per-system local state, lazily initialized via `T::default()`.
 pub struct Local<'a, T: Default + 'static> {
@@ -366,8 +329,6 @@ impl<T: Default + 'static> DerefMut for Local<'_, T> {
         &mut self.value
     }
 }
-
-// ─── Option<Res<T>> / Option<ResMut<T>> ──────────────────────────────────────
 
 impl<'res, T: 'static> SystemParam for Option<Res<'res, T>> {
     type Item<'new> = Option<Res<'new, T>>;
@@ -423,20 +384,12 @@ impl<'res, T: 'static> SystemParam for Option<ResMut<'res, T>> {
     }
 }
 
-// ─── System trait & FunctionSystem ───────────────────────────────────────────
-
-// ANCHOR: System
-/// A runnable unit of work that receives resources via dependency injection.
-///
-/// Most users never implement this directly — instead, write a plain function with
-/// [`SystemParam`] parameters and the scheduler converts it via [`IntoSystem`].
+/// Runnable unit of work receiving resources via dependency injection.
 pub trait System {
-    /// Executes the system, borrowing resources from the scheduler's storage.
+    /// Executes the system against scheduler resource storage.
     fn run(&mut self, resources: &[RefCell<Box<dyn Any>>]);
 
-    /// Resolves resource indices from the type-id map. Returns names of any missing resources.
-    ///
-    /// Called once during [`crate::Scheduler::organize_systems`] before the run loop begins.
+    /// Resolves resource indices and validates parameters; returns any error messages.
     fn prepare(
         &mut self,
         _index: &HashMap<TypeId, usize>,
@@ -445,24 +398,22 @@ pub trait System {
         Vec::new()
     }
 
-    /// Returns the system's human-readable name (typically `std::any::type_name::<F>()`).
+    /// Returns the system's name (typically `std::any::type_name::<F>()`).
     fn name(&self) -> &str {
         "unknown"
     }
 
-    /// The resources this system accesses, as `(resource_index, AccessKind)` pairs,
-    /// resolved during [`prepare`](Self::prepare). The scheduler reads this to
-    /// mediate host↔device coherence. Defaults to empty (no tracked access).
+    /// Returns `(resource_index, AccessKind)` pairs resolved during [`prepare`](Self::prepare).
     fn accesses(&self) -> &[(usize, AccessKind)] {
         &[]
     }
 
-    /// Returns the name of this system's run condition, if any.
+    /// Returns the attached run condition's name, if any.
     fn condition_name(&self) -> Option<&str> {
         None
     }
 
-    /// Executes the system, mediating host-device coherence when `coh_index` is present.
+    /// Executes the system with host-device coherence hooks when `coh_index` is present.
     fn run_with_coherence(&mut self, resources: &[RefCell<Box<dyn Any>>], coh_index: Option<usize>) {
         if let Some(ci) = coh_index {
             crate::coherence::ensure_coherent(resources, ci, self.accesses(), self.name());
@@ -473,29 +424,27 @@ pub trait System {
         }
     }
 
-    /// Returns group introspection info if this system is a [`SystemGroup`].
+    /// Returns introspection info if this system is a [`SystemGroup`].
     fn group_info(&self) -> Option<&SystemGroupInfo> {
         None
     }
 }
 
-/// Introspection info for a [`SystemGroup`], exposing inner system structure and timing.
+/// Introspection data for a [`SystemGroup`].
 pub struct SystemGroupInfo {
-    /// (system_name, phase_name) for each inner system, populated during `prepare()`.
+    /// `(system_name, phase_name)` for each inner system, populated during `prepare`.
     pub inner_systems: Vec<(String, String)>,
-    /// Per-inner-system cumulative timing (seconds), accumulated across `run()` calls.
+    /// Cumulative wall-clock time (seconds) per inner system.
     pub inner_timings: Vec<f64>,
-    /// Total loop iterations executed across all `run()` calls.
+    /// Total loop iterations executed across all `run` calls.
     pub total_iterations: usize,
-    /// Loop condition name (if looping).
+    /// Loop condition name, if looping.
     pub loop_condition_name: Option<String>,
-    /// Max iterations per `run()` call (if looping).
+    /// Maximum iterations per `run` call, if looping.
     pub max_iterations: Option<usize>,
 }
 
-/// A type-erased wrapper around a function that implements [`System`].
-///
-/// Created automatically by [`IntoSystem`] — users should not construct this directly.
+/// Wrapper adapting a function with [`SystemParam`] arguments into a [`System`].
 pub struct FunctionSystem<Input, F> {
     f: F,
     marker: PhantomData<fn() -> Input>,
@@ -504,11 +453,11 @@ pub struct FunctionSystem<Input, F> {
     accesses: Vec<(usize, AccessKind)>,
 }
 
-/// Converts a function (with up to 10 [`SystemParam`] parameters) into a [`System`].
+/// Converts a function (up to 10 [`SystemParam`] arguments) into a [`System`].
 pub trait IntoSystem<Input> {
-    /// The concrete [`System`] type produced by this conversion.
+    /// Concrete [`System`] type produced by conversion.
     type System: System;
-    /// Performs the conversion.
+    /// Converts `self` into a [`System`].
     fn into_system(self) -> Self::System;
 }
 
@@ -536,45 +485,23 @@ impl_into_system!(T1, T2, T3, T4, T5, T6, T7, T8);
 impl_into_system!(T1, T2, T3, T4, T5, T6, T7, T8, T9);
 impl_into_system!(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10);
 
-// ─── IntoSystemLabel ─────────────────────────────────────────────────────────
-
-/// A type-level name for a system ordering key.
-///
-/// Implement this on a zero-sized marker type, then use [`SystemKey`] at call
-/// sites. This keeps schedule relationships free of repeated string literals:
-///
-/// ```rust
-/// # use grass_scheduler::prelude::*;
-/// struct Integrate;
-/// impl SystemLabel for Integrate { const NAME: &'static str = "integrate"; }
-/// const INTEGRATE: SystemKey<Integrate> = SystemKey::new();
-/// # fn integrate() {}
-/// # fn output() {}
-/// # let mut scheduler = Scheduler::default();
-/// scheduler.add_update_system(integrate.label(INTEGRATE), TestSet::Update);
-/// scheduler.add_update_system(output.after(INTEGRATE), TestSet::Update);
-/// # #[derive(Clone, Copy, Debug)] enum TestSet { Update }
-/// # impl ScheduleSet for TestSet { fn to_index(&self) -> u32 { 0 } fn name(&self) -> &'static str { "Update" } }
-/// ```
+/// Type-level key for a system ordering label; paired with [`SystemKey`].
 pub trait SystemLabel: 'static {
-    /// Stable, human-readable key used in diagnostics and schedule output.
+    /// Stable key string used in diagnostics and schedule output.
     const NAME: &'static str;
 }
 
-/// A zero-sized, typed key for a [`SystemLabel`].
-///
-/// Keys are `Copy`, so applications can expose them as `const` values and use
-/// the same key for `.label()`, `.before()`, `.after()`, and `.requires()`.
+/// Zero-sized `Copy` handle for a [`SystemLabel`].
 #[derive(Debug, Default)]
 pub struct SystemKey<L: SystemLabel>(PhantomData<fn() -> L>);
 
 impl<L: SystemLabel> SystemKey<L> {
-    /// Creates the typed key. Prefer a named `const` for public schedules.
+    /// Creates a typed system key.
     pub const fn new() -> Self {
         Self(PhantomData)
     }
 
-    /// Returns the stable string representation used by the scheduler.
+    /// Returns the label's string name.
     pub const fn name(self) -> &'static str {
         L::NAME
     }
@@ -595,12 +522,9 @@ pub struct FnLabelMarker<I>(PhantomData<I>);
 /// Marker for typed [`SystemKey`] labels.
 pub struct TypedLabelMarker<L>(PhantomData<L>);
 
-/// Converts a label source (string or function handle) into a `String` label.
-///
-/// Strings pass through directly. Function handles resolve to their
-/// `std::any::type_name`, matching the system's registered name.
+/// Converts a string, [`SystemKey`], or function handle into a system label string.
 pub trait IntoSystemLabel<M> {
-    /// Resolves this label source to its `String` label.
+    /// Resolves this label source to its string representation.
     fn into_label(self) -> String;
 }
 
@@ -649,10 +573,7 @@ impl_into_system_label!(T1, T2, T3, T4, T5, T6, T7, T8);
 impl_into_system_label!(T1, T2, T3, T4, T5, T6, T7, T8, T9);
 impl_into_system_label!(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10);
 
-// ─── Condition trait & FunctionCondition ─────────────────────────────────────
-
-/// A dependency-injected predicate that returns `bool`, used with
-/// [`.run_if()`](SystemExt::run_if) to conditionally execute systems.
+/// Dependency-injected boolean predicate used to gate system execution.
 pub trait Condition {
     /// Evaluates the condition against the current resource state.
     fn evaluate(&mut self, resources: &[RefCell<Box<dyn Any>>]) -> bool;
@@ -788,57 +709,46 @@ impl<S: System, C: Condition> System for ConditionalSystem<S, C> {
     }
 }
 
-// ─── SystemDescriptor ─────────────────────────────────────────────────────────
-
-/// Wraps a system with ordering metadata (label, before/after constraints).
-///
-/// Created via the fluent API on [`SystemExt`] (e.g., `my_system.label("x").after("y")`).
-/// Supports chaining: `.label()`, `.before()`, `.after()`, `.requires_label()`, `.run_if()`.
+/// Wraps a [`System`] with ordering and validation metadata.
 pub struct SystemDescriptor<S: System + 'static> {
-    /// The underlying system.
+    /// Underlying system.
     pub system: S,
-    /// Optional human-readable label for this system (used as an ordering target).
+    /// Optional explicit label addressable by ordering constraints.
     pub label: Option<String>,
-    /// Labels of systems that must run *after* this one.
+    /// Targets that must run after this system.
     pub befores: Vec<String>,
-    /// Labels of systems that must run *before* this one.
+    /// Targets that must run before this system.
     pub afters: Vec<String>,
-    /// Labels that must exist in the same [`ScheduleSet`] (validation-only, no ordering).
+    /// Labels required to exist in the same phase (validation-only, no ordering).
     pub requires: Vec<String>,
 }
 
 impl<S: System + 'static> SystemDescriptor<S> {
-    /// Assigns a label to this system, making it addressable by `.before()` / `.after()`.
+    /// Assigns an ordering label to this system.
     pub fn label<M>(mut self, lbl: impl IntoSystemLabel<M>) -> Self {
         self.label = Some(lbl.into_label());
         self
     }
 
-    /// Declares that this system must run *before* the given target.
+    /// Orders this system to run before `target`.
     pub fn before<M>(mut self, target: impl IntoSystemLabel<M>) -> Self {
         self.befores.push(target.into_label());
         self
     }
 
-    /// Declares that this system must run *after* the given target.
+    /// Orders this system to run after `target` (no-op if `target` is absent).
     pub fn after<M>(mut self, target: impl IntoSystemLabel<M>) -> Self {
         self.afters.push(target.into_label());
         self
     }
 
-    /// Declares that the given label must exist in the same [`ScheduleSet`].
-    ///
-    /// This is a validation constraint only — it does not impose ordering.
-    /// Panics during [`crate::Scheduler::organize_systems`] if the label is missing.
+    /// Requires `target` to exist in the same phase (validation-only, no ordering; panics in [`crate::Scheduler::organize_systems`] if missing).
     pub fn requires_label<M>(mut self, target: impl IntoSystemLabel<M>) -> Self {
         self.requires.push(target.into_label());
         self
     }
 
-    /// Requires `target` to be present and orders this system after it.
-    ///
-    /// Unlike [`after`](Self::after), a missing target is a schedule validation
-    /// error. Use `.after()` when the target is intentionally optional.
+    /// Requires `target` to exist in the same phase and orders this system after it.
     pub fn requires<M>(mut self, target: impl IntoSystemLabel<M>) -> Self {
         let target = target.into_label();
         self.afters.push(target.clone());
@@ -846,8 +756,7 @@ impl<S: System + 'static> SystemDescriptor<S> {
         self
     }
 
-    /// Attaches a run condition, preserving this descriptor's label / ordering
-    /// metadata. The wrapped system only runs on steps where `cond` returns `true`.
+    /// Attaches a run condition while preserving label and ordering metadata.
     pub fn run_if<I2, C: Condition + 'static>(
         self,
         cond: impl IntoCondition<I2, Condition = C>,
@@ -865,16 +774,12 @@ impl<S: System + 'static> SystemDescriptor<S> {
     }
 }
 
-// ─── SystemExt — fluent API on IntoSystem ────────────────────────────────────
-
-/// Extension trait giving any `IntoSystem` implementor the `.run_if()`, `.label()`,
-/// `.before()`, and `.after()` fluent configuration methods.
+/// Fluent configuration methods (`.run_if()`, `.label()`, `.before()`, `.after()`, `.requires()`, `.requires_label()`) for systems.
 pub trait SystemExt<I>: IntoSystem<I> + Sized
 where
     Self::System: 'static,
 {
-    /// Runs the system only when `cond` evaluates to `true` for the step,
-    /// wrapping it in a [`ConditionalSystem`].
+    /// Gates execution on `cond`, wrapping the system in a [`ConditionalSystem`].
     fn run_if<I2, C: Condition + 'static>(
         self,
         cond: impl IntoCondition<I2, Condition = C>,
@@ -885,8 +790,7 @@ where
         }
     }
 
-    /// Attaches an explicit ordering label so other systems can target this
-    /// one with `.before()` / `.after()` / `.requires_label()`.
+    /// Assigns an ordering label to this system.
     fn label<M>(self, lbl: impl IntoSystemLabel<M>) -> SystemDescriptor<Self::System> {
         SystemDescriptor {
             system: self.into_system(),
@@ -897,7 +801,7 @@ where
         }
     }
 
-    /// Orders this system to run before `target` (a label or system handle).
+    /// Orders this system to run before `target`.
     fn before<M>(self, target: impl IntoSystemLabel<M>) -> SystemDescriptor<Self::System> {
         SystemDescriptor {
             system: self.into_system(),
@@ -908,7 +812,7 @@ where
         }
     }
 
-    /// Orders this system to run after `target` (a label or system handle).
+    /// Orders this system to run after `target` (no-op if `target` is absent).
     fn after<M>(self, target: impl IntoSystemLabel<M>) -> SystemDescriptor<Self::System> {
         SystemDescriptor {
             system: self.into_system(),
@@ -919,8 +823,7 @@ where
         }
     }
 
-    /// Declares a hard dependency on `target`: this system is only scheduled
-    /// if `target` is also present, and always runs after it.
+    /// Requires `target` to exist in the same phase (validation-only, no ordering; panics in [`crate::Scheduler::organize_systems`] if missing).
     fn requires_label<M>(self, target: impl IntoSystemLabel<M>) -> SystemDescriptor<Self::System> {
         SystemDescriptor {
             system: self.into_system(),
@@ -931,9 +834,7 @@ where
         }
     }
 
-    /// Requires `target` to exist and orders this system after it.
-    ///
-    /// Use [`after`](Self::after) for intentionally optional ordering.
+    /// Requires `target` to exist in the same phase and orders this system after it.
     fn requires<M>(self, target: impl IntoSystemLabel<M>) -> SystemDescriptor<Self::System> {
         let target = target.into_label();
         SystemDescriptor {
@@ -948,26 +849,7 @@ where
 
 impl<I, F: IntoSystem<I>> SystemExt<I> for F where F::System: 'static {}
 
-// ─── SystemGroup ─────────────────────────────────────────────────────────────
-
-/// A composite system containing inner systems with their own phase ordering,
-/// optional looping, and nesting support.
-///
-/// Inner systems are sorted by phase index and topologically sorted within each
-/// phase group (reusing the same `topo_sort_group` logic as the main scheduler).
-///
-/// # Example
-///
-/// ```rust,ignore
-/// app.add_update_system(
-///     SystemGroup::new("coupling_loop")
-///         .add_system(compute_coupling, CouplingPhase::Compute)
-///         .add_system(fluid_solve, CouplingPhase::Solve)
-///         .add_system(check_convergence, CouplingPhase::Check)
-///         .loop_while(coupling_not_converged, 10),
-///     ScheduleSet::Force,
-/// );
-/// ```
+/// Composite [`System`] with its own inner phase ordering, optional looping, and nesting.
 pub struct SystemGroup {
     name: String,
     inner_systems: Vec<(StoredSystemEntry, StoredPhase)>,
@@ -1021,8 +903,7 @@ impl SystemGroup {
         self
     }
 
-    /// Sets a loop condition: inner systems repeat while the condition returns true,
-    /// up to `max` iterations per outer `run()` call.
+    /// Repeats inner systems while `condition` returns `true` (checked after each iteration), up to `max` iterations.
     pub fn loop_while<I, C: Condition + 'static>(
         mut self,
         condition: impl IntoCondition<I, Condition = C>,
@@ -1042,11 +923,9 @@ impl System for SystemGroup {
         index: &HashMap<TypeId, usize>,
         resources: &[RefCell<Box<dyn Any>>],
     ) -> Vec<String> {
-        // Sort by (namespace, index)
         self.inner_systems
             .sort_by_key(|(_, phase)| phase.sort_key());
 
-        // Topo-sort within each phase group (same sort_key = same group)
         let all = std::mem::take(&mut self.inner_systems);
         let mut groups: Vec<Vec<(StoredSystemEntry, StoredPhase)>> = Vec::new();
         for entry in all {
@@ -1066,7 +945,6 @@ impl System for SystemGroup {
             self.inner_systems.extend(group);
         }
 
-        // Populate info
         self.info.inner_systems = self
             .inner_systems
             .iter()
@@ -1074,7 +952,6 @@ impl System for SystemGroup {
             .collect();
         self.info.inner_timings = vec![0.0; self.inner_systems.len()];
 
-        // Prepare all inner systems
         let mut missing = Vec::new();
         for (entry, _) in &mut self.inner_systems {
             missing.extend(entry.system.prepare(index, resources));
@@ -1124,7 +1001,6 @@ impl System for SystemGroup {
     }
 }
 
-/// `SystemGroup` converts to itself, enabling [`SystemExt`] (`.run_if()`, `.label()`, etc.).
 impl IntoSystem<()> for SystemGroup {
     type System = SystemGroup;
     fn into_system(self) -> Self::System {
@@ -1132,23 +1008,19 @@ impl IntoSystem<()> for SystemGroup {
     }
 }
 
-// ─── IntoScheduledSystem — accepts fn / ConditionalSystem / SystemDescriptor ──
-
-/// Disambiguation marker for the plain-function [`IntoScheduledSystem`] impl.
+/// Disambiguation marker for plain-function [`IntoScheduledSystem`] impls.
 pub struct FnMarker<I>(PhantomData<I>);
-/// Disambiguation marker for the [`ConditionalSystem`] [`IntoScheduledSystem`] impl.
+/// Disambiguation marker for [`ConditionalSystem`] [`IntoSystem`] impls.
 pub struct CondMarker;
-/// Disambiguation marker for the [`SystemDescriptor`] [`IntoScheduledSystem`] impl.
+/// Disambiguation marker for [`SystemDescriptor`] [`IntoScheduledSystem`] impls.
 pub struct DescMarker;
 
-/// Converts into a `StoredSystemEntry` (boxed system + optional ordering metadata).
+/// Converts a system or [`SystemDescriptor`] into a [`StoredSystemEntry`].
 pub trait IntoScheduledSystem<M> {
-    /// Boxes the system together with any ordering metadata into a
-    /// `StoredSystemEntry` for registration.
+    /// Boxes the system together with its ordering metadata.
     fn into_stored(self) -> StoredSystemEntry;
 }
 
-/// Plain function, closure, `SystemGroup`, or `ConditionalSystem` with no ordering metadata.
 impl<I, F: IntoSystem<I>> IntoScheduledSystem<FnMarker<I>> for F
 where
     F::System: 'static,
@@ -1169,7 +1041,6 @@ where
     }
 }
 
-/// SystemDescriptor carrying label and ordering metadata.
 impl<S: System + 'static> IntoScheduledSystem<DescMarker> for SystemDescriptor<S> {
     fn into_stored(self) -> StoredSystemEntry {
         let name = self.system.name().to_string();
@@ -1186,69 +1057,45 @@ impl<S: System + 'static> IntoScheduledSystem<DescMarker> for SystemDescriptor<S
     }
 }
 
-// ─── StoredSystemEntry ────────────────────────────────────────────────────────
-
-/// A boxed system together with its ordering metadata, ready for storage in the scheduler.
-///
-/// Created by [`IntoScheduledSystem::into_stored`] during system registration.
+/// Boxed system together with its ordering and diagnostic metadata.
 pub struct StoredSystemEntry {
-    /// The type-erased, boxed system.
+    /// Type-erased system.
     pub system: Box<dyn System>,
-    /// The system's name (from `std::any::type_name`).
+    /// System name from `std::any::type_name`.
     pub name: String,
-    /// Optional explicit label for ordering references.
+    /// Optional explicit ordering label.
     pub label: Option<String>,
-    /// Systems that must run after this one (by label or function name).
+    /// Targets that must run after this system.
     pub befores: Vec<String>,
-    /// Systems that must run before this one (by label or function name).
+    /// Targets that must run before this system.
     pub afters: Vec<String>,
-    /// Labels that must exist in the same [`ScheduleSet`] (validation only).
+    /// Labels required to exist in the same phase (validation-only).
     pub requires: Vec<String>,
-    /// Name of the attached run condition, if any (for diagnostics / DOT output).
+    /// Attached run condition name, if any.
     pub condition_name: Option<String>,
 }
 
-// ─── Schedule phases ──────────────────────────────────────────────────────────
-
-/// Trait for user-definable schedule phases.
-///
-/// Any enum implementing this trait can be used as a schedule phase for
-/// [`crate::Scheduler::add_update_system`] or [`crate::Scheduler::add_setup_system`].
-/// The built-in `ScheduleSet` (this crate) and `ScheduleSetupSet`
-/// (in `grass_app`) implement this trait.
-///
-/// Use `#[derive(ScheduleSet)]` from `grass_derive` to auto-implement this.
-/// Variants are assigned indices automatically in declaration order.
+/// Ordering phase for systems registered with [`crate::Scheduler`]; derive via `#[derive(ScheduleSet)]`.
 pub trait ScheduleSet: Copy + Clone + std::fmt::Debug + 'static {
     /// Returns the numeric ordering index for this phase.
     fn to_index(&self) -> u32;
-    /// Returns the human-readable name of this phase (used in DOT output and tracing).
+    /// Returns the phase name used in diagnostics and DOT output.
     fn name(&self) -> &'static str;
 }
 
-/// A type-erased schedule phase, storing the index, name, namespace, and originating type.
-///
-/// Use this when you need to store a phase value without knowing the concrete enum type,
-/// e.g. in plugins that accept any schedule phase. The `namespace` field controls
-/// cross-solver ordering: systems are sorted by `(namespace, index)`.
+/// Type-erased [`ScheduleSet`] phase carrying its originating `TypeId`, namespace, index, and name.
 #[derive(Clone, Copy, Debug)]
 pub struct StoredPhase {
-    /// Which `ScheduleSet` enum this came from (for `set_schedule_namespace`).
     pub(crate) schedule_type_id: TypeId,
-    /// Namespace for cross-solver ordering (default 0).
     pub(crate) namespace: u32,
-    /// Numeric ordering index within the namespace.
     pub(crate) index: u32,
-    /// Human-readable name (for DOT output and tracing).
     name: &'static str,
 }
 
 impl StoredPhase {
-    /// Captures the index, name, and type identity from any [`ScheduleSet`] implementor.
+    /// Captures the index, name, and type identity from a [`ScheduleSet`] value.
     pub fn new<P: ScheduleSet>(phase: P) -> Self {
-        // `StoredPhase` itself implements `ScheduleSet` so plugins can retain
-        // an erased phase between construction and registration. Preserve its
-        // original identity instead of erasing it a second time at that boundary.
+        // Preserve original identity if `phase` is already a `StoredPhase`.
         if TypeId::of::<P>() == TypeId::of::<Self>() {
             return *(&phase as &dyn Any)
                 .downcast_ref::<Self>()
@@ -1263,12 +1110,12 @@ impl StoredPhase {
         }
     }
 
-    /// Returns the `(namespace, index)` sort key used for execution ordering.
+    /// Returns the `(namespace, index)` sort key.
     pub fn sort_key(&self) -> (u32, u32) {
         (self.namespace, self.index)
     }
 
-    /// Returns the human-readable phase name.
+    /// Returns the phase name.
     pub fn phase_name(&self) -> &'static str {
         self.name
     }
@@ -1283,19 +1130,7 @@ impl ScheduleSet for StoredPhase {
     }
 }
 
-/// Sets namespace ordering on a scheduler so that phase enums execute in the listed order.
-///
-/// Each phase enum type is assigned an incrementing namespace (0, 1, 2, …),
-/// which controls execution order across different solver phase enums.
-///
-/// ```rust,ignore
-/// chain_namespaces!(app, CouplingPrePhase, FluidPhase, MaterialPhase, CouplingPostPhase);
-/// // equivalent to:
-/// // app.set_schedule_namespace::<CouplingPrePhase>(0);
-/// // app.set_schedule_namespace::<FluidPhase>(1);
-/// // app.set_schedule_namespace::<MaterialPhase>(2);
-/// // app.set_schedule_namespace::<CouplingPostPhase>(3);
-/// ```
+/// Assigns sequential namespaces (`0, 1, 2, ...`) to the listed [`ScheduleSet`] types on a scheduler.
 #[macro_export]
 macro_rules! chain_namespaces {
     ($scheduler:expr, $($phase:ty),+ $(,)?) => {{
@@ -1307,14 +1142,6 @@ macro_rules! chain_namespaces {
     }};
 }
 
-// ─── Topological sort within a ScheduleSet group ─────────────────────────────
-
-/// Topologically sorts systems within a single [`ScheduleSet`] group using Kahn's algorithm.
-///
-/// # Panics
-///
-/// Panics with a diagnostic naming the involved systems, labels, and phase if
-/// a cycle is detected in the `before`/`after` ordering constraints.
 pub(crate) fn topo_sort_group(group: &mut Vec<(StoredSystemEntry, StoredPhase)>) {
     let n = group.len();
     if n <= 1 {
@@ -1323,9 +1150,7 @@ pub(crate) fn topo_sort_group(group: &mut Vec<(StoredSystemEntry, StoredPhase)>)
 
     let mut label_to_idx: HashMap<String, usize> = HashMap::new();
     for (i, (entry, _)) in group.iter().enumerate() {
-        // Index by system name (enables function-handle-based ordering)
         label_to_idx.insert(entry.name.clone(), i);
-        // Explicit labels override if present
         if let Some(lbl) = &entry.label {
             label_to_idx.insert(lbl.clone(), i);
         }

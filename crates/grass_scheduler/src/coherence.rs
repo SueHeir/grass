@@ -1,25 +1,4 @@
-//! Scheduler-mediated host↔device coherence (coherence_plan.md Phase 2).
-//!
-//! A *mirror* is a logical resource that lives in two places — a host copy in the
-//! scheduler's resource table and a device copy (e.g. GPU buffers) — kept coherent
-//! lazily. The scheduler reads each system's declared access
-//! ([`System::accesses`](crate::System::accesses)) and, before running a system
-//! that touches a `DeviceDirty` mirror, calls the mirror's [`MirrorBridge`] to pull
-//! the device copy back to the host. Every such pull is counted and attributed to
-//! the offending system with a one-line warning ("residency lost this tick").
-//!
-//! ## Roles
-//! - **Host consumers** (any ordinary system reading/writing the trigger resource)
-//!   are auto-managed: a read of a `DeviceDirty` mirror forces a `download`; a write
-//!   marks the mirror `HostDirty` afterwards.
-//! - **The device producer** (e.g. the resident GPU stepper) is *self-managed*: it
-//!   takes `ResMut<CoherenceRegistry>` and drives the state itself
-//!   (`take_host_dirty` → upload+reprime, `mark_device_dirty` after stepping). Any
-//!   system that touches the registry is skipped by the auto hooks, so its own
-//!   trigger access does not falsely flip the state.
-//!
-//! This module is wgpu-free: the actual device transfer lives in a [`MirrorBridge`]
-//! implementor in the GPU crate, which borrows the resource cells it needs by index.
+//! Lazy host-device mirror coherence mediated by the scheduler.
 
 use std::any::{Any, TypeId};
 use std::cell::RefCell;
@@ -27,52 +6,41 @@ use std::collections::{HashMap, HashSet};
 
 use crate::AccessKind;
 
-/// Coherence state of a single mirror.
+/// Coherence state of a single host-device mirror.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MirrorState {
     /// Host and device copies agree.
     Coherent,
-    /// A host system wrote the host copy; the device is stale.
+    /// Host copy was modified; device copy is stale.
     HostDirty,
-    /// The device advanced the canonical copy; the host mirror is stale.
+    /// Device copy was modified; host copy is stale.
     DeviceDirty,
 }
 
-/// Moves a mirror's data device→host. Implemented in the GPU crate; the bridge
-/// stores the resource indices it needs and borrows those cells from `resources`
-/// itself (so this crate stays wgpu-free). Must NOT touch the `CoherenceRegistry`
-/// cell — the scheduler holds it borrowed while calling `download`.
+/// Transfers a mirror's data from device to host.
+///
+/// Implementations must not borrow the [`CoherenceRegistry`] cell during [`download`](Self::download).
 pub trait MirrorBridge: 'static {
-    /// Resolve any resource indices the bridge needs (host copies, device handle)
-    /// from the type→slot map. Called once from
-    /// [`CoherenceRegistry::resolve_indices`] when the resource table is final.
-    /// Default no-op for bridges that need no extra indices.
+    /// Resolves any resource indices the bridge needs once the resource table is finalized.
     fn resolve(&mut self, _index: &HashMap<TypeId, usize>) {}
 
-    /// Sync the device copy back into the host resource(s). Called by the scheduler
-    /// when a host consumer reads a `DeviceDirty` mirror.
+    /// Downloads the device copy into the corresponding host resource(s).
     fn download(&self, resources: &[RefCell<Box<dyn Any>>]);
 }
 
 struct MirrorEntry {
-    /// The host resource whose access triggers coherence (e.g. `Atom`).
     trigger_type: TypeId,
-    /// `trigger_type`'s slot in the resource table, resolved at organize time.
     trigger_index: usize,
     state: MirrorState,
-    /// Count of device→host pulls forced by host consumers.
     syncs: u64,
     bridge: Box<dyn MirrorBridge>,
-    /// System names already warned about (rate-limit: warn once per system).
     warned: HashSet<String>,
 }
 
-/// Registry of mirrors, stored as a scheduler resource. Registered by the GPU
-/// plugin; consulted by the scheduler's run loop around every system.
+/// Scheduler resource tracking host-device mirrors and their coherence state.
 pub struct CoherenceRegistry {
     mirrors: Vec<MirrorEntry>,
-    /// When true, suppress the per-sync warning (still counts). Mirrors
-    /// `SIM_SUPPRESS_WARNINGS`.
+    /// Suppresses per-sync residency-loss warnings when `true`.
     pub suppress_warnings: bool,
 }
 
@@ -83,7 +51,7 @@ impl Default for CoherenceRegistry {
 }
 
 impl CoherenceRegistry {
-    /// New empty registry. Honors `SIM_SUPPRESS_WARNINGS` for the sync warning.
+    /// Creates an empty registry; honors `SIM_SUPPRESS_WARNINGS`.
     pub fn new() -> Self {
         CoherenceRegistry {
             mirrors: Vec::new(),
@@ -113,8 +81,7 @@ impl CoherenceRegistry {
         });
     }
 
-    /// Resolve each mirror's trigger resource index from the scheduler's type→index
-    /// map. Called from `organize_systems` once the resource table is final.
+    /// Resolves each mirror's trigger slot and bridge indices from the scheduler resource map.
     pub fn resolve_indices(&mut self, index: &HashMap<TypeId, usize>) {
         for m in &mut self.mirrors {
             m.trigger_index = index.get(&m.trigger_type).copied().unwrap_or(usize::MAX);
@@ -122,8 +89,7 @@ impl CoherenceRegistry {
         }
     }
 
-    /// Mark the device copy authoritative (the device just advanced the trajectory).
-    /// Called by the device producer after stepping.
+    /// Marks the device copy authoritative for `trigger_type`.
     pub fn mark_device_dirty(&mut self, trigger_type: TypeId) {
         if let Some(m) = self
             .mirrors
@@ -134,9 +100,7 @@ impl CoherenceRegistry {
         }
     }
 
-    /// If the mirror is `HostDirty`, clear it to `Coherent` and return `true` (the
-    /// caller must upload host→device). Otherwise return `false`. Called by the
-    /// device producer before stepping.
+    /// Clears `HostDirty` to `Coherent` and returns `true` if the caller must upload to device.
     pub fn take_host_dirty(&mut self, trigger_type: TypeId) -> bool {
         if let Some(m) = self
             .mirrors
@@ -151,7 +115,7 @@ impl CoherenceRegistry {
         false
     }
 
-    /// Current state of a mirror (for tests / diagnostics).
+    /// Returns the current coherence state for `trigger_type`, if registered.
     pub fn state(&self, trigger_type: TypeId) -> Option<MirrorState> {
         self.mirrors
             .iter()
@@ -159,7 +123,7 @@ impl CoherenceRegistry {
             .map(|m| m.state)
     }
 
-    /// Number of device→host pulls forced by host consumers (for tests / metrics).
+    /// Returns the number of device-to-host syncs forced by host consumers.
     pub fn syncs(&self, trigger_type: TypeId) -> u64 {
         self.mirrors
             .iter()
@@ -168,7 +132,6 @@ impl CoherenceRegistry {
             .unwrap_or(0)
     }
 
-    /// True if any registered mirror's trigger is among `accesses`.
     fn touches_any_trigger(&self, accesses: &[(usize, AccessKind)]) -> bool {
         accesses
             .iter()
@@ -176,16 +139,11 @@ impl CoherenceRegistry {
     }
 }
 
-/// Returns true if this access set touches the coherence registry itself — such a
-/// system is self-managed and skipped by the auto hooks.
 #[inline]
 fn is_self_managed(coh_index: usize, accesses: &[(usize, AccessKind)]) -> bool {
     accesses.iter().any(|(idx, _)| *idx == coh_index)
 }
 
-/// Pre-run hook: for each trigger this system reads/writes, if the mirror is
-/// `DeviceDirty`, pull the device copy back to the host before the system runs.
-/// Counts the sync and warns (once per system). No-op for self-managed systems.
 pub(crate) fn ensure_coherent(
     resources: &[RefCell<Box<dyn Any>>],
     coh_index: usize,
@@ -206,8 +164,7 @@ pub(crate) fn ensure_coherent(
     for (idx, _kind) in accesses {
         for m in reg.mirrors.iter_mut() {
             if m.trigger_index == *idx && m.state == MirrorState::DeviceDirty {
-                // Bridge borrows OTHER resource cells (host copy + device handle);
-                // it must not touch resources[coh_index], which we hold here.
+                // `resources[coh_index]` is held borrowed here; the bridge must only borrow other cells.
                 m.bridge.download(resources);
                 m.state = MirrorState::Coherent;
                 m.syncs += 1;
@@ -222,8 +179,6 @@ pub(crate) fn ensure_coherent(
     }
 }
 
-/// Post-run hook: mark `HostDirty` every mirror this system wrote (via a `Write`
-/// access to the trigger). No-op for self-managed systems.
 pub(crate) fn mark_writes(
     resources: &[RefCell<Box<dyn Any>>],
     coh_index: usize,
@@ -273,7 +228,6 @@ mod tests {
         }
     }
 
-    // resources: [0]=FakeAtom (trigger), [1]=CoherenceRegistry, [2]=FakeGpu
     fn setup() -> (Vec<RefCell<Box<dyn Any>>>, usize, usize) {
         let (atom_idx, coh_idx, gpu_idx) = (0usize, 1usize, 2usize);
         let mut reg = CoherenceRegistry::new();
@@ -310,7 +264,6 @@ mod tests {
             .downcast_mut::<CoherenceRegistry>()
             .unwrap()
             .mark_device_dirty(TypeId::of::<FakeAtom>());
-        // A host reader of the trigger forces a download.
         ensure_coherent(&res, coh, &[(atom, AccessKind::Read)], "reader_sys");
         assert_eq!(res[atom].borrow().downcast_ref::<FakeAtom>().unwrap().0, 99);
         assert_eq!(reg_ref(&res, coh), MirrorState::Coherent);
@@ -324,9 +277,9 @@ mod tests {
 
     #[test]
     fn coherent_read_is_noop() {
-        let (res, coh, atom) = setup(); // starts Coherent
+        let (res, coh, atom) = setup();
         ensure_coherent(&res, coh, &[(atom, AccessKind::Read)], "reader_sys");
-        assert_eq!(res[atom].borrow().downcast_ref::<FakeAtom>().unwrap().0, 0); // untouched
+        assert_eq!(res[atom].borrow().downcast_ref::<FakeAtom>().unwrap().0, 0);
         assert_eq!(reg_ref(&res, coh), MirrorState::Coherent);
     }
 
@@ -335,7 +288,6 @@ mod tests {
         let (res, coh, atom) = setup();
         mark_writes(&res, coh, &[(atom, AccessKind::Write)]);
         assert_eq!(reg_ref(&res, coh), MirrorState::HostDirty);
-        // The device producer consumes the HostDirty (→ would upload+reprime).
         let took = res[coh]
             .borrow_mut()
             .downcast_mut::<CoherenceRegistry>()
@@ -343,7 +295,6 @@ mod tests {
             .take_host_dirty(TypeId::of::<FakeAtom>());
         assert!(took);
         assert_eq!(reg_ref(&res, coh), MirrorState::Coherent);
-        // Second take is false (already cleared).
         let took2 = res[coh]
             .borrow_mut()
             .downcast_mut::<CoherenceRegistry>()
@@ -360,17 +311,14 @@ mod tests {
             .downcast_mut::<CoherenceRegistry>()
             .unwrap()
             .mark_device_dirty(TypeId::of::<FakeAtom>());
-        // A self-managed system touches the registry (coh index) AND the trigger.
         ensure_coherent(
             &res,
             coh,
             &[(atom, AccessKind::Write), (coh, AccessKind::Write)],
             "resident_step",
         );
-        // No download happened; state untouched.
         assert_eq!(res[atom].borrow().downcast_ref::<FakeAtom>().unwrap().0, 0);
         assert_eq!(reg_ref(&res, coh), MirrorState::DeviceDirty);
-        // And mark_writes is also skipped (no false HostDirty).
         mark_writes(
             &res,
             coh,

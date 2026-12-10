@@ -1,4 +1,4 @@
-//! Tests for the Phase 2 `Snapshot<T>` primitive (local, no Multi).
+//! Integration tests for [`Snapshot`].
 
 use grass_scheduler::prelude::*;
 use grass_scheduler::{restore_resource, snapshot_resource, Snapshot};
@@ -57,7 +57,6 @@ fn save_then_mutate_then_restore_returns_original() {
         "restore brought back the saved value"
     );
 
-    // Snapshot should be cleared (take semantics).
     let snap_cell = s
         .resource_cell(std::any::TypeId::of::<Snapshot<Temperature>>())
         .unwrap();
@@ -72,8 +71,6 @@ fn restore_without_saved_is_a_noop() {
     s.add_resource(Temperature(42.0));
     s.add_resource(Snapshot::<Temperature>::default());
 
-    // Mutate first, then attempt to restore. With no saved value the
-    // mutated value should persist — restore must not zero or panic.
     s.add_update_system(mutate, Phase::Mutate);
     s.add_update_system(restore_resource::<Temperature>(), Phase::Restore);
 
@@ -90,8 +87,6 @@ fn restore_without_saved_is_a_noop() {
 
 #[test]
 fn snapshot_default_is_empty_regardless_of_t() {
-    // Snapshot<T>::default() must NOT require T: Default. Verify by using
-    // a type that has no Default impl.
     struct NoDefault(#[allow(dead_code)] u32);
     let snap: Snapshot<NoDefault> = Snapshot::default();
     assert!(!snap.has_saved());
@@ -99,10 +94,6 @@ fn snapshot_default_is_empty_regardless_of_t() {
 
 #[test]
 fn snapshot_in_loop_for_tentative_step_pattern() {
-    // Demonstrates the canonical use case: a Schedule::Loop that takes a
-    // tentative step, then either accepts (loop-end converged) or
-    // implicitly rejects on the next iter. We just verify the Snapshot
-    // primitive holds up across multiple save/mutate/restore cycles.
     use grass_scheduler::{OnMax, Schedule};
 
     #[derive(Debug, Clone, Copy)]
@@ -157,8 +148,6 @@ fn snapshot_in_loop_for_tentative_step_pattern() {
     s.organize_systems();
     s.run();
 
-    // After 3 iterations, Temperature must be back to 300.0 (every iter
-    // saves, mutates, restores). Iter must equal 3.
     let cell = s
         .resource_cell(std::any::TypeId::of::<Temperature>())
         .unwrap();

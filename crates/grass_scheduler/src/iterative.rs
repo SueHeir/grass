@@ -1,40 +1,31 @@
-//! Matrix-free iterative-solver scaffolding.
-//!
-//! The types in this module deliberately stop at the algebra seam: callers
-//! provide a [`LinearOperator`] and decide convergence with a predicate. GRASS
-//! does not know whether the operator came from FEM, FVM, spectral collocation,
-//! a particle method, or a coupled multi-physics residual.
+//! Matrix-free iterative solvers with caller-owned convergence predicates.
 
-/// Matrix-free action of a linear operator.
-///
-/// Implementors compute `y = A x` without exposing, storing, or assuming a
-/// concrete matrix format.
+/// Matrix-free linear operator computing `y = A x`.
 pub trait LinearOperator {
-    /// Number of scalar unknowns in the operator domain/range.
+    /// Number of scalar unknowns in the operator domain and range.
     fn dimension(&self) -> usize;
 
-    /// Apply the operator to `x`, writing the result into `y`.
+    /// Computes `y = A x`.
     ///
     /// # Panics
     ///
-    /// Implementors may panic if either slice is not [`dimension`](Self::dimension)
-    /// long.
+    /// May panic if `x.len()` or `y.len()` differs from [`dimension`](Self::dimension).
     fn apply(&self, x: &[f64], y: &mut [f64]);
 }
 
-/// Iteration state passed to user convergence predicates.
+/// Iteration state passed to convergence predicates.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ConvergenceState {
-    /// Completed iteration count. The initial residual is iteration `0`.
+    /// Completed iteration count (`0` for the initial residual).
     pub iteration: usize,
     /// Euclidean norm of the current residual.
     pub residual_norm: f64,
-    /// Initial residual norm, useful for relative stopping criteria.
+    /// Euclidean norm of the initial residual.
     pub initial_residual_norm: f64,
 }
 
 impl ConvergenceState {
-    /// Residual norm relative to the initial residual.
+    /// Returns `residual_norm / initial_residual_norm`, or `0.0` when the initial norm is zero.
     pub fn relative_residual(&self) -> f64 {
         if self.initial_residual_norm == 0.0 {
             0.0
@@ -44,7 +35,7 @@ impl ConvergenceState {
     }
 }
 
-/// Summary returned by an iterative solve.
+/// Outcome summary of an iterative solve.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct IterationReport {
     /// Number of completed iterations.
@@ -53,7 +44,7 @@ pub struct IterationReport {
     pub residual_norm: f64,
     /// Initial residual norm.
     pub initial_residual_norm: f64,
-    /// Whether the caller's predicate accepted the final state.
+    /// Whether the convergence predicate accepted the final state.
     pub converged: bool,
 }
 
@@ -68,10 +59,10 @@ impl IterationReport {
     }
 }
 
-/// Errors reported by the iterative scaffolding.
+/// Errors returned by iterative solvers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum IterationError {
-    /// `rhs`, `x`, or a scratch vector length did not match the operator.
+    /// Vector length did not match the operator dimension.
     DimensionMismatch {
         /// Operator dimension.
         operator: usize,
@@ -103,10 +94,7 @@ fn norm(a: &[f64]) -> f64 {
     dot(a, a).sqrt()
 }
 
-/// Matrix-free conjugate gradient for symmetric positive definite operators.
-///
-/// The caller owns the convergence contract. The predicate is evaluated at the
-/// initial residual (`iteration == 0`) and after each completed iteration.
+/// Solves `A x = rhs` for a symmetric positive definite `operator` via conjugate gradient.
 pub fn conjugate_gradient<A, C>(
     operator: &A,
     rhs: &[f64],
@@ -180,11 +168,7 @@ where
     Ok(IterationReport::from_state(state, false))
 }
 
-/// Matrix-free Picard/Richardson fixed-point iteration for `A x = rhs`.
-///
-/// Each iteration performs `x <- x + relaxation * (rhs - A x)`. More elaborate
-/// problem-specific preconditioning or nonlinear residual construction should
-/// live above this seam; this helper supplies the reusable convergence loop.
+/// Solves `A x = rhs` via relaxed Picard/Richardson iteration `x <- x + relaxation * (rhs - A x)`.
 pub fn picard_iteration<A, C>(
     operator: &A,
     rhs: &[f64],
