@@ -1,8 +1,4 @@
-//! The [`SubApp`] type — a self-contained scheduler with its own resource store.
-//!
-//! Currently every [`App`](crate::App) has exactly one `SubApp` (the "main"
-//! sub-app). The abstraction exists to support future multi-world scenarios
-//! (e.g. rendering in a separate sub-app).
+//! Self-contained scheduler and resource store owned by an [`App`](crate::App).
 
 use std::{
     any::{Any, TypeId},
@@ -14,74 +10,56 @@ use grass_scheduler::{IntoScheduledSystem, IntoSystem, ScheduleSet, Scheduler};
 
 use crate::CapabilityId;
 
-/// A self-contained simulation world: one [`Scheduler`] with its resource store
-/// and system lists.
-///
-/// Most users interact with `SubApp` indirectly through [`App`](crate::App),
-/// which delegates to its main `SubApp`.
+/// Self-contained simulation world pairing a [`Scheduler`] with its resource store and plugin registry.
 #[derive(Default)]
 pub struct SubApp {
     pub(crate) scheduler: Scheduler,
-    /// The names of plugins that have been added to this sub-app (used to track
-    /// duplicates and already-registered plugins).
     pub(crate) plugin_names: HashSet<String>,
-    /// TypeIds of all registered plugins (used for TypeId-based dependency checks).
     pub(crate) plugin_type_ids: HashSet<TypeId>,
-    /// Typed capabilities and the registered plugins that provide them.
     pub(crate) capability_providers: BTreeMap<CapabilityId, Vec<String>>,
-    /// Typed capabilities and the registered plugins that require them.
     pub(crate) capability_requirers: BTreeMap<CapabilityId, Vec<String>>,
-    /// Concrete dependencies declared by each registered plugin.
     pub(crate) plugin_dependencies: BTreeMap<String, Vec<crate::PluginDependency>>,
-    /// Declarative contract metadata retained for generated documentation.
     pub(crate) plugin_metadata: BTreeMap<String, crate::PluginMetadata>,
 }
 
 impl SubApp {
-    /// Creates a new, empty [`SubApp`] with default scheduler settings.
+    /// Creates an empty [`SubApp`].
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Runs the full simulation lifecycle: organize → setup → run.
+    /// Runs the full lifecycle: organize → setup → run.
     pub fn start(&mut self) {
         self.scheduler.start();
     }
 
-    /// Sorts systems into their schedule-set execution order.
+    /// Sorts systems into schedule-set execution order.
     pub fn organize_systems(&mut self) {
         self.scheduler.organize_systems();
     }
 
-    /// Executes all setup-phase systems.
+    /// Runs all setup-phase systems.
     pub fn setup(&mut self) {
         self.scheduler.setup();
     }
 
-    /// Executes one iteration of the update loop: every update system runs once
-    /// in schedule order. Mirrors what [`start`](Self::start)'s inner loop calls
-    /// each tick. Use directly when an external orchestrator (e.g. `grass_multi`)
-    /// owns the outer loop instead of the scheduler.
+    /// Runs one iteration of the update loop in schedule order.
     pub fn run(&mut self) {
         self.scheduler.run();
     }
 
-    /// Advances this child through an exported schedule seam, yielding
-    /// control to its external orchestrator at that boundary.
+    /// Advances the update schedule to its next exported seam or step completion.
     pub fn resume(&mut self) -> grass_scheduler::ScheduleProgress {
         self.scheduler.resume()
     }
 
-    /// One-shot setup for an externally-driven loop:
-    /// `add_scheduler_manager` → `organize_systems` → `setup`. After this you
-    /// can call [`run`](Self::run) repeatedly until [`is_done`](Self::is_done).
+    /// Runs one-shot preparation (`add_scheduler_manager` → `organize_systems` → `setup`) and transitions to `Run`.
     pub fn prepare(&mut self) {
         use grass_scheduler::{SchedulerManager, SchedulerState};
         self.scheduler.add_scheduler_manager();
         self.scheduler.organize_systems();
         self.scheduler.setup();
-        // Move SchedulerManager into the Run state so systems that gate on it
-        // (e.g. `system_check_done`) behave the same as under `start()`.
+        // Match start() so systems gating on SchedulerState::Run execute.
         if let Some(cell) = self
             .scheduler
             .get_mut_resource(std::any::TypeId::of::<SchedulerManager>())
@@ -93,12 +71,10 @@ impl SubApp {
         }
     }
 
-    /// Adds the scheduler manager needed by a manually driven lifecycle.
     pub(crate) fn add_scheduler_manager(&mut self) {
         self.scheduler.add_scheduler_manager();
     }
 
-    /// Marks a prepared scheduler ready to execute update systems.
     pub(crate) fn set_running(&mut self) {
         use grass_scheduler::{SchedulerManager, SchedulerState};
         if let Some(cell) = self
@@ -112,8 +88,7 @@ impl SubApp {
         }
     }
 
-    /// Returns `true` if a system has signalled simulation end via
-    /// [`SchedulerManager::state`](grass_scheduler::SchedulerManager) == `End`.
+    /// Returns `true` if a system has signalled simulation end via [`SchedulerManager`](grass_scheduler::SchedulerManager).
     pub fn is_done(&self) -> bool {
         use grass_scheduler::{SchedulerManager, SchedulerState};
         self.scheduler
@@ -122,7 +97,6 @@ impl SubApp {
             .unwrap_or(false)
     }
 
-    /// Returns whether the scheduler has requested the next setup pass.
     pub(crate) fn needs_setup(&self) -> bool {
         use grass_scheduler::{SchedulerManager, SchedulerState};
         self.scheduler
@@ -131,13 +105,12 @@ impl SubApp {
             .unwrap_or(false)
     }
 
-    /// Same as [`get_mut_resource`](Self::get_mut_resource) but with shared
-    /// (`&self`) receiver — see [`grass_scheduler::Scheduler::resource_cell`].
+    /// Returns a shared reference to the raw resource cell for `res`, or `None` if absent.
     pub fn resource_cell(&self, res: TypeId) -> Option<&RefCell<Box<dyn Any>>> {
         self.scheduler.resource_cell(res)
     }
 
-    /// Registers a system to run during the setup phase at the given schedule phase.
+    /// Registers a setup system at the given schedule phase.
     pub fn add_setup_system<M>(
         &mut self,
         system: impl IntoScheduledSystem<M>,
@@ -146,7 +119,7 @@ impl SubApp {
         self.scheduler.add_setup_system(system, schedule_set);
     }
 
-    /// Registers a system to run every timestep at the given schedule phase.
+    /// Registers an update system at the given schedule phase.
     pub fn add_update_system<M>(
         &mut self,
         system: impl IntoScheduledSystem<M>,
@@ -155,24 +128,22 @@ impl SubApp {
         self.scheduler.add_update_system(system, schedule_set);
     }
 
-    /// Assigns a namespace to all systems registered under the given phase enum type.
+    /// Assigns a namespace to all systems registered under phase enum `P`.
     pub fn set_schedule_namespace<P: ScheduleSet + 'static>(&mut self, namespace: u32) {
         self.scheduler.set_schedule_namespace::<P>(namespace);
     }
 
-    /// Install a hierarchical [`grass_scheduler::Schedule`] on this sub-app.
-    /// Call after all systems are registered. See [`Scheduler::set_schedule`]
-    /// for lowering details.
+    /// Installs a hierarchical [`grass_scheduler::Schedule`]; call after all systems are registered.
     pub fn set_schedule(&mut self, schedule: grass_scheduler::Schedule) {
         self.scheduler.set_schedule(schedule);
     }
 
-    /// Inserts a resource into this sub-app's resource store.
+    /// Inserts a resource, replacing any existing value of the same type.
     pub fn add_resource<R: 'static>(&mut self, res: R) {
         self.scheduler.add_resource(res);
     }
 
-    /// Returns a mutable reference to the raw resource cell for the given [`TypeId`].
+    /// Returns a reference to the raw resource cell for `res`, or `None` if absent.
     pub fn get_mut_resource(&mut self, res: TypeId) -> Option<&RefCell<Box<dyn Any>>> {
         self.scheduler.get_mut_resource(res)
     }
@@ -195,9 +166,7 @@ impl SubApp {
         self.scheduler.remove_update_system(system);
     }
 
-    /// Returns `true` if a system with the same name as `system` is
-    /// already registered as an update system. Useful in plugins for
-    /// "register only if the user hasn't already done it" guards.
+    /// Returns `true` if an update system with the same name as `system` is registered.
     pub fn has_update_system<I, S: grass_scheduler::System + 'static>(
         &self,
         system: impl IntoSystem<I, System = S>,
@@ -205,7 +174,7 @@ impl SubApp {
         self.scheduler.has_update_system(system)
     }
 
-    /// Removes an update system identified by its string label.
+    /// Removes an update system by its string label.
     pub fn remove_update_system_by_label(&mut self, label: &str) {
         self.scheduler.remove_update_system_by_label(label);
     }
@@ -215,7 +184,7 @@ impl SubApp {
         self.scheduler.enable_schedule_print();
     }
 
-    /// Sets human-readable stage names for multi-stage simulations.
+    /// Sets stage names for multi-stage simulations.
     pub fn set_stage_names(&mut self, names: &[&str]) {
         self.scheduler.set_stage_names(names);
     }
@@ -226,9 +195,9 @@ impl SubApp {
     }
 }
 
-/// The collection of sub-apps that belong to an [`App`](crate::App).
+/// Collection of sub-apps belonging to an [`App`](crate::App).
 #[derive(Default)]
 pub struct SubApps {
-    /// The primary sub-app that contains the "main" world.
+    /// Primary sub-app containing the main world.
     pub main: SubApp,
 }

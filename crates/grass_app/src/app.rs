@@ -1,18 +1,4 @@
-//! The central [`App`] container and its supporting types.
-//!
-//! [`App`] is the entry point for every simulation. It owns the main
-//! [`SubApp`], coordinates plugin registration, and drives the simulation
-//! lifecycle (setup → run → cleanup).
-//!
-//! # Typical usage
-//!
-//! ```rust,ignore
-//! use grass_app::prelude::*;
-//!
-//! App::new()
-//!     .add_plugins(MyPlugins)
-//!     .start();
-//! ```
+//! Central [`App`] container, error types, and plugin contract introspection.
 
 use std::{
     any::{Any, TypeId},
@@ -24,35 +10,16 @@ use grass_scheduler::{IntoScheduledSystem, IntoSystem, ScheduleSet, StoredPhase}
 
 use crate::{CapabilityId, Plugin, Plugins, SubApp, SubApps};
 
-/// Collected TOML snippets from all plugins that expose configuration metadata.
-///
-/// This resource is automatically populated during plugin registration. When the
-/// [`GenerateConfigFlag`] resource is present, [`App::start`] prints these
-/// snippets to stdout and exits.
+/// TOML configuration snippets collected from registered plugins.
 pub struct ConfigSnippets {
-    /// The accumulated TOML snippet strings, one per plugin.
+    /// Accumulated TOML snippets, one per plugin.
     pub snippets: Vec<String>,
 }
 
-/// Marker resource: when present, [`App::start`] prints config snippets and exits
-/// instead of running the simulation.
-///
-/// Add this resource (e.g. via a `--generate-config` CLI flag) to have the app
-/// emit a complete example configuration file assembled from all registered plugins.
+/// Marker resource that causes [`App::start`] to print [`ConfigSnippets`] to stdout and exit.
 pub struct GenerateConfigFlag;
 
-/// Central application container. Holds resources, systems, and plugins.
-///
-/// `App` provides a builder-style API for assembling a simulation from plugins.
-/// Most methods return `&mut Self` so calls can be chained:
-///
-/// ```rust,ignore
-/// App::new()
-///     .add_plugins(PhysicsPlugins)
-///     .add_resource(MyConfig { dt: 0.001 })
-///     .add_update_system(my_system, ScheduleSet::Update)
-///     .start();
-/// ```
+/// Central application container holding resources, systems, and plugins.
 pub struct App {
     pub(crate) sub_apps: SubApps,
     cleanup_fns: Vec<Box<dyn FnOnce()>>,
@@ -61,13 +28,9 @@ pub struct App {
     fallible_setup_systems: Vec<FallibleSetupEntry>,
 }
 
-/// A setup callback that may return a structured [`AppError`].
-///
-/// Implement this trait for stateful setup work, or pass a closure directly to
-/// [`App::add_fallible_setup_system`]. It deliberately receives the app rather
-/// than scheduler internals so it remains useful to every simulation substrate.
+/// One-shot setup callback that may return an [`AppError`].
 pub trait FallibleSetupSystem: 'static {
-    /// Executes this one-shot setup operation.
+    /// Executes this setup callback.
     fn run(&mut self, app: &mut App) -> Result<(), AppError>;
 }
 
@@ -93,11 +56,7 @@ impl Default for App {
 }
 
 impl App {
-    /// Creates a new, empty [`App`] with default structure.
-    ///
-    /// This is the preferred constructor for most use cases. After creation,
-    /// add plugins via [`add_plugins`](Self::add_plugins) and start the
-    /// simulation with [`start`](Self::start).
+    /// Creates an empty [`App`].
     pub fn new() -> App {
         Self {
             sub_apps: SubApps {
@@ -109,30 +68,13 @@ impl App {
         }
     }
 
-    /// Registers one or more plugins with this app.
-    ///
-    /// Accepts any type implementing [`Plugin`], [`PluginGroup`](crate::PluginGroup),
-    /// or a tuple of plugins.
-    ///
-    /// # Panics
-    ///
-    /// Panics if a unique plugin is added twice or if plugin dependencies are
-    /// not satisfied. The panic message includes guidance on how to fix the
-    /// registration order.
+    /// Registers one or more plugins, panicking on duplicate unique plugins or missing [`TypeId`] dependencies.
     pub fn add_plugins<M>(&mut self, plugins: impl Plugins<M>) -> &mut Self {
         plugins.add_to_app(self);
         self
     }
 
-    /// Fallibly registers one or more plugins with this app.
-    ///
-    /// Accepts the same inputs as [`add_plugins`](Self::add_plugins), but
-    /// returns an [`AppError`] instead of panicking when a unique plugin is
-    /// added twice or a TypeId dependency has not been registered yet. Use this
-    /// in applications that need to surface plugin-wiring diagnostics through
-    /// their own CLI, GUI, or test harness. If registration fails after an
-    /// earlier plugin has initialized work, all registered cleanup callbacks
-    /// are drained before the error is returned.
+    /// Fallibly registers one or more plugins, draining cleanup callbacks on failure.
     pub fn try_add_plugins<M>(&mut self, plugins: impl Plugins<M>) -> Result<&mut Self, AppError> {
         match plugins.try_add_to_app(self) {
             Ok(()) => Ok(self),
@@ -143,7 +85,6 @@ impl App {
         }
     }
 
-    /// Internal: adds a boxed plugin, checking uniqueness and dependencies.
     pub(crate) fn add_boxed_plugin(
         &mut self,
         plugin: Box<dyn Plugin>,
@@ -212,8 +153,6 @@ impl App {
             .plugin_dependencies
             .insert(plugin_name.clone(), dependencies);
 
-        // Collect both hook generations. Keeping the legacy strings here makes
-        // upgrades incremental while new callers use exported CapabilityId values.
         let provided = plugin
             .provides()
             .into_iter()
@@ -244,9 +183,6 @@ impl App {
         Ok(self)
     }
 
-    /// Checks that all plugins listed in `plugin.dependencies()` (by [`TypeId`])
-    /// have already been registered. Returns `Err(AppError::MissingDependencies)`
-    /// if any are missing.
     fn validate_dependencies(&self, plugin: &dyn Plugin) -> Result<(), AppError> {
         let deps = plugin.dependencies();
         if deps.is_empty() {
@@ -274,14 +210,7 @@ impl App {
         }
     }
 
-    /// Fallibly validates that every required capability tag has at least one provider.
-    ///
-    /// This is the capability-contract counterpart to
-    /// [`try_add_plugins`](Self::try_add_plugins): TypeId dependencies are checked
-    /// eagerly while plugins register, but capability tags are checked lazily once
-    /// all providers and requirements have been collected. External drivers can call
-    /// this before [`try_prepare`](Self::try_prepare) or [`try_start`](Self::try_start)
-    /// when they need to surface wiring diagnostics without panicking.
+    /// Checks that every required capability has at least one provider, returning [`AppError::MissingCapabilities`] on failure.
     pub fn validate_capability_contracts_result(&self) -> Result<(), AppError> {
         let known_providers = self.known_capability_providers();
         let missing: Vec<_> = self
@@ -306,12 +235,7 @@ impl App {
         }
     }
 
-    /// Validates capability contracts and panics with an actionable diagnostic on failure.
-    ///
-    /// This preserves the convenience path used by [`prepare`](Self::prepare) and
-    /// [`start`](Self::start). Use
-    /// [`validate_capability_contracts_result`](Self::validate_capability_contracts_result)
-    /// when an external driver should receive an [`AppError`] instead.
+    /// Validates capability contracts, panicking with diagnostics on failure.
     #[track_caller]
     pub fn validate_capability_contracts(&self) {
         if let Err(err) = self.validate_capability_contracts_result() {
@@ -319,10 +243,7 @@ impl App {
         }
     }
 
-    /// Returns a read-only snapshot of registered plugin contracts.
-    ///
-    /// The snapshot is deliberately data-only, making it suitable for generated
-    /// documentation and architecture diagrams without exposing mutable app state.
+    /// Returns a read-only snapshot of registered plugin dependencies, capabilities, and metadata.
     pub fn plugin_contracts(&self) -> PluginContracts {
         let plugins = self
             .main()
@@ -370,8 +291,7 @@ impl App {
             .collect()
     }
 
-    /// If the plugin provides a [`Plugin::default_config`] snippet, appends it
-    /// to the [`ConfigSnippets`] resource (creating the resource if needed).
+    /// Appends the plugin's [`Plugin::config_description`] (falling back to [`Plugin::default_config`]) to [`ConfigSnippets`].
     fn collect_config_snippet(&mut self, plugin: &dyn Plugin) {
         let snippet = match plugin.config_description() {
             Some(description) => description.render_toml(),
@@ -404,15 +324,12 @@ impl App {
         &mut self.sub_apps.main
     }
 
-    /// Organizes registered systems into their schedule-set order.
-    ///
-    /// Called automatically by [`start`](Self::start); you only need this if
-    /// you are manually driving the setup/run cycle.
+    /// Sorts registered systems into schedule-set execution order.
     pub fn organize_systems(&mut self) {
         self.sub_apps.main.organize_systems();
     }
 
-    /// Runs all setup systems (including fallible setup callbacks), panicking on error.
+    /// Runs all setup systems (including fallible callbacks), panicking on error.
     pub fn setup(&mut self) -> &mut Self {
         if let Err(error) = self.try_setup() {
             error.panic_with_context();
@@ -420,12 +337,7 @@ impl App {
         self
     }
 
-    /// Fallibly executes setup work, stopping at the first failure.
-    ///
-    /// Legacy setup systems run through the scheduler unchanged. Fallible
-    /// setup callbacks are ordered by their [`ScheduleSet`] phase and run
-    /// before that legacy pass. On error, no later fallible setup callback,
-    /// update system, or lifecycle step runs; registered cleanup is drained.
+    /// Runs fallible setup callbacks in phase order followed by scheduled setup systems; drains cleanup and stops on the first error.
     pub fn try_setup(&mut self) -> Result<&mut Self, AppError> {
         self.fallible_setup_systems
             .sort_by_key(|entry| entry.phase.sort_key());
@@ -443,22 +355,18 @@ impl App {
         Ok(self)
     }
 
-    /// Runs the main simulation loop (all update systems each timestep).
-    ///
-    /// Called automatically by [`start`](Self::start).
+    /// Runs one iteration of the update loop.
     pub fn run(&mut self) -> &mut Self {
         self.sub_apps.main.run();
         self
     }
 
-    /// Advances a hierarchical update schedule to its next exported seam or
-    /// completes the timestep. Use this instead of [`run`](Self::run) for an
-    /// App whose schedule exports orchestration boundaries.
+    /// Advances a hierarchical update schedule to its next exported seam or step completion.
     pub fn resume(&mut self) -> grass_scheduler::ScheduleProgress {
         self.sub_apps.main.resume()
     }
 
-    /// Registers a system to run during the setup phase at the given schedule phase.
+    /// Registers a setup system at the given schedule phase.
     pub fn add_setup_system<M>(
         &mut self,
         system: impl IntoScheduledSystem<M>,
@@ -468,11 +376,7 @@ impl App {
         self
     }
 
-    /// Registers a one-shot setup callback that can fail without panicking.
-    ///
-    /// The callback is sorted by `schedule_set` relative to other fallible
-    /// setup callbacks. Use [`try_start`](Self::try_start) or
-    /// [`try_prepare`](Self::try_prepare) to receive its [`AppError`].
+    /// Registers a fallible one-shot setup callback ordered by `schedule_set`.
     pub fn add_fallible_setup_system<F>(
         &mut self,
         name: impl Into<String>,
@@ -490,7 +394,7 @@ impl App {
         self
     }
 
-    /// Registers a system to run every timestep at the given schedule phase.
+    /// Registers an update system at the given schedule phase.
     pub fn add_update_system<M>(
         &mut self,
         system: impl IntoScheduledSystem<M>,
@@ -500,9 +404,7 @@ impl App {
         self
     }
 
-    /// Assigns a namespace to all systems registered under the given phase enum type.
-    ///
-    /// Systems sort by `(namespace, index)`, so this controls cross-solver ordering.
+    /// Assigns a namespace to all systems registered under phase enum `P`.
     pub fn set_schedule_namespace<P: ScheduleSet + 'static>(
         &mut self,
         namespace: u32,
@@ -511,26 +413,19 @@ impl App {
         self
     }
 
-    /// Install a hierarchical [`grass_scheduler::Schedule`] on this App's
-    /// main sub-app. Call after all plugins / systems have been added — the
-    /// scheduler walks the tree at install time to assign namespaces and
-    /// prepare loop conditions, so adding more systems afterwards leaves
-    /// them outside the schedule.
+    /// Installs a hierarchical [`grass_scheduler::Schedule`]; call after all plugins and systems are added.
     pub fn set_schedule(&mut self, schedule: grass_scheduler::Schedule) -> &mut Self {
         self.sub_apps.main.set_schedule(schedule);
         self
     }
 
-    /// Inserts a resource into the app's resource store.
-    ///
-    /// If a resource of the same type already exists, it is replaced.
+    /// Inserts a resource, replacing any existing value of the same type.
     pub fn add_resource<R: 'static>(&mut self, res: R) -> &mut Self {
         self.sub_apps.main.add_resource(res);
         self
     }
 
-    /// Returns a mutable reference to the raw resource cell for the given [`TypeId`],
-    /// or `None` if no resource of that type exists.
+    /// Returns a reference to the raw resource cell for `res`, or `None` if absent.
     pub fn get_mut_resource(&mut self, res: TypeId) -> Option<&RefCell<Box<dyn Any>>> {
         self.sub_apps.main.get_mut_resource(res)
     }
@@ -545,10 +440,7 @@ impl App {
         self.sub_apps.main.get_resource_mut::<R>()
     }
 
-    /// Same as [`get_mut_resource`](Self::get_mut_resource) but with shared
-    /// (`&self`) receiver. Lets external orchestrators (`grass_multi`) hold
-    /// references to multiple resources at once for couplers that read several
-    /// fields in one expression.
+    /// Returns a shared reference to the raw resource cell for `res`, or `None` if absent.
     pub fn resource_cell(&self, res: TypeId) -> Option<&RefCell<Box<dyn Any>>> {
         self.sub_apps.main.resource_cell(res)
     }
@@ -561,10 +453,7 @@ impl App {
         self
     }
 
-    /// Fallible form of [`prepare`](Self::prepare).
-    ///
-    /// Returns [`AppError::MissingCapabilities`] instead of panicking when a
-    /// required capability tag has no registered provider.
+    /// Fallible form of [`prepare`](Self::prepare); validates capabilities, runs setup, and drains cleanup on error.
     pub fn try_prepare(&mut self) -> Result<&mut Self, AppError> {
         if let Err(error) = self.validate_capability_contracts_result() {
             self.run_cleanup();
@@ -581,22 +470,12 @@ impl App {
         Ok(self)
     }
 
-    /// Returns `true` if a system has signalled simulation end via
-    /// [`SchedulerManager`](grass_scheduler::SchedulerManager).
+    /// Returns `true` if a system has signalled simulation end via [`SchedulerManager`](grass_scheduler::SchedulerManager).
     pub fn is_done(&self) -> bool {
         self.sub_apps.main.is_done()
     }
 
-    /// Runs all registered cleanup functions (drains the list). Called
-    /// automatically by [`start`](Self::start). External orchestrators that
-    /// drive the loop themselves must call this once after the loop ends.
-    ///
-    /// Resource-aware cleanups (registered via [`add_cleanup_with_app`](Self::add_cleanup_with_app))
-    /// run **first**, then resource-free cleanups (registered via
-    /// [`add_cleanup`](Self::add_cleanup)). This ordering matters when a
-    /// resource-aware cleanup writes output that depends on resources still
-    /// being intact, before a resource-free cleanup tears those down (e.g.
-    /// `grass_mpi::finalize_mpi`).
+    /// Drains and runs all cleanup callbacks: [`add_cleanup_with_app`](Self::add_cleanup_with_app) callbacks first, then [`add_cleanup`](Self::add_cleanup) callbacks.
     pub fn run_cleanup(&mut self) {
         let with_app: Vec<_> = std::mem::take(&mut self.cleanup_with_app_fns);
         for f in with_app {
@@ -613,11 +492,7 @@ impl App {
         self
     }
 
-    /// Registers a cleanup closure that runs after the simulation finishes and
-    /// receives `&mut App` so it can pull resources / inspect state. Use this
-    /// from a plugin's `build` to wire up final-output writes that need access
-    /// to e.g. `FlowField` / `Grid`. Resource-aware cleanups run before plain
-    /// cleanups (see [`run_cleanup`](Self::run_cleanup)).
+    /// Registers a cleanup callback receiving `&mut App`; runs before plain [`add_cleanup`](Self::add_cleanup) callbacks.
     pub fn add_cleanup_with_app<F>(&mut self, f: F) -> &mut Self
     where
         F: FnOnce(&mut App) + 'static,
@@ -626,22 +501,14 @@ impl App {
         self
     }
 
-    /// Starts the simulation lifecycle.
-    ///
-    /// If the [`GenerateConfigFlag`] resource is present, prints all collected
-    /// config snippets to stdout and exits. Otherwise, runs
-    /// [`organize_systems`](Self::organize_systems) → setup → run → cleanup.
+    /// Runs the full lifecycle (organize → setup → run → cleanup), or prints [`ConfigSnippets`] if [`GenerateConfigFlag`] is present. Panics on error.
     pub fn start(&mut self) {
         if let Err(error) = self.try_start() {
             error.panic_with_context();
         }
     }
 
-    /// Fallible form of [`start`](Self::start).
-    ///
-    /// Preserves the config-generation behavior of [`start`](Self::start), but
-    /// returns [`AppError::MissingCapabilities`] instead of panicking when
-    /// capability contracts are unsatisfied.
+    /// Fallible form of [`start`](Self::start), returning [`AppError`] and draining cleanup on failure.
     pub fn try_start(&mut self) -> Result<(), AppError> {
         if self.get_resource_ref::<GenerateConfigFlag>().is_some() {
             self.print_generated_config();
@@ -673,7 +540,6 @@ impl App {
         Ok(())
     }
 
-    /// Prints accumulated config snippets from all registered plugins.
     fn print_generated_config(&self) {
         let Some(snippets) = self.get_resource_ref::<ConfigSnippets>() else {
             return;
@@ -695,11 +561,7 @@ impl App {
         self
     }
 
-    /// Returns `true` if a system with the same name as `system` is
-    /// already registered as an update system on this App's main
-    /// sub-App. Plugins use this to guard against duplicate
-    /// auto-registration when the user has already wired the system
-    /// manually.
+    /// Returns `true` if an update system with the same name as `system` is registered.
     pub fn has_update_system<I, S: grass_scheduler::System + 'static>(
         &self,
         system: impl IntoSystem<I, System = S>,
@@ -707,20 +569,19 @@ impl App {
         self.sub_apps.main.has_update_system(system)
     }
 
-    /// Removes an update system identified by its string label.
+    /// Removes an update system by its string label.
     pub fn remove_update_system_by_label(&mut self, label: &str) -> &mut Self {
         self.sub_apps.main.remove_update_system_by_label(label);
         self
     }
 
     /// Enables printing the organized schedule to stdout during setup.
-    /// Useful for debugging system ordering.
     pub fn enable_schedule_print(&mut self) -> &mut Self {
         self.sub_apps.main.enable_schedule_print();
         self
     }
 
-    /// Sets human-readable stage names for multi-stage simulations.
+    /// Sets stage names for multi-stage simulations.
     pub fn set_stage_names(&mut self, names: &[&str]) -> &mut Self {
         self.sub_apps.main.set_stage_names(names);
         self
@@ -806,7 +667,6 @@ impl AppError {
             other => other,
         }
     }
-    /// Panic with the same diagnostic style used by [`App::add_plugins`].
     #[track_caller]
     pub(crate) fn panic_with_context(self) -> ! {
         match self {
@@ -895,35 +755,34 @@ impl fmt::Display for AppError {
 
 impl std::error::Error for AppError {}
 
-/// A missing plugin dependency reported by [`AppError::MissingDependencies`].
+/// Missing plugin dependency reported by [`AppError::MissingDependencies`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MissingPluginDependency {
-    /// The [`TypeId`] returned by [`Plugin::dependencies`] for this dependency.
+    /// [`TypeId`] returned by [`Plugin::dependencies`].
     pub type_id: TypeId,
-    /// Human-readable dependency name, when the plugin provided one via
-    /// [`Plugin::dependency_names`].
+    /// Human-readable dependency name from [`Plugin::dependency_names`], if supplied.
     pub name: Option<String>,
 }
 
-/// A concrete plugin dependency declared in a [`PluginContract`].
+/// Concrete plugin dependency declared in a [`PluginContract`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginDependency {
-    /// The concrete plugin type required before registration.
+    /// Concrete plugin type required before registration.
     pub type_id: TypeId,
-    /// Human-readable dependency name, when supplied by the plugin.
+    /// Human-readable dependency name, if supplied.
     pub name: Option<String>,
 }
 
 /// One plugin's concrete dependencies and substitutable capability contracts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginContract {
-    /// The plugin's human-readable name.
+    /// Plugin's human-readable name.
     pub plugin_name: String,
     /// Concrete, ordering-sensitive plugin dependencies.
     pub dependencies: Vec<PluginDependency>,
     /// Capabilities this plugin supplies.
     pub provides: Vec<CapabilityId>,
-    /// Capabilities this plugin needs from any provider.
+    /// Capabilities this plugin requires from any provider.
     pub requires: Vec<CapabilityId>,
     /// Declarative configuration, schedule, extension, and exchange metadata.
     pub metadata: PluginMetadata,
@@ -936,16 +795,16 @@ pub struct PluginMetadata {
     pub config: Option<crate::ConfigDescription>,
     /// Schedule labels installed or reserved by this plugin.
     pub schedule_labels: Vec<String>,
-    /// Public contracts downstream libraries are intended to implement or use.
+    /// Public contracts offered by this plugin.
     pub extension_points: Vec<String>,
-    /// Stable local-port or remote-wire contracts exposed by this plugin.
+    /// Exchange-port or wire contracts exposed by this plugin.
     pub exchange_contracts: Vec<String>,
 }
 
-/// A capability and all plugins that currently provide it.
+/// Capability and all plugins that currently provide it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CapabilityProvider {
-    /// The capability identifier.
+    /// Capability identifier.
     pub capability: CapabilityId,
     /// Registered plugins that provide the capability.
     pub providers: Vec<String>,
@@ -960,17 +819,16 @@ pub struct PluginContracts {
     pub capabilities: Vec<CapabilityProvider>,
 }
 
-/// A required capability tag that has no registered provider.
+/// Required capability that has no registered provider.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MissingCapability {
-    /// The missing capability name, retained for compatibility with the
-    /// string-tag contract API.
+    /// Missing capability name.
     pub capability: String,
-    /// The typed missing capability identifier for new consumers.
+    /// Typed missing capability identifier.
     pub capability_id: CapabilityId,
-    /// The plugin that required this capability tag.
+    /// Plugin that required this capability.
     pub requiring_plugin: String,
-    /// Capabilities that are known to have registered providers at validation time.
+    /// Providers registered at validation time.
     pub known_providers: Vec<CapabilityProvider>,
 }
 
@@ -1307,16 +1165,13 @@ mod tests {
         let mut app = App::new();
         app.add_plugins(PluginA);
         app.add_plugins(PluginB);
-        // If we got here without panic, deps + capabilities are satisfied at build time.
-        // Validate capability contracts explicitly.
-        app.validate_capability_contracts(); // should not panic
+        app.validate_capability_contracts();
     }
 
     #[test]
     #[should_panic(expected = "Missing plugin dependencies")]
     fn missing_typeid_dependency_panics() {
         let mut app = App::new();
-        // PluginB depends on PluginA which is not registered.
         app.add_plugins(PluginB);
     }
 
@@ -1690,9 +1545,6 @@ mod tests {
         fn build(&self, _app: &mut App) {}
 
         fn try_build(&self, app: &mut App) -> Result<(), AppError> {
-            // Plugins that compose their own optional pieces can use the same
-            // fallible boundary; do not turn an inner registration failure into
-            // a panic while unwinding the outer plugin build.
             app.try_add_plugins(NestedFailingPlugin)?;
             Ok(())
         }
