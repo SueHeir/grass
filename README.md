@@ -156,10 +156,10 @@ Unit tests can check 4 ranks, a couple of nested coupling seams, and a handful o
 | Lean 4 Module | Rust Anchor | What It Proves |
 |---|---|---|
 | [`TopoSort.lean`](proof/GrassProof/TopoSort.lean) | `grass_scheduler/src/param/mod.rs` | Kahn FIFO topological sort soundness, permutation, cycle-detection iff, deterministic registration-order tie-breaking |
-| [`Schedule.lean`](proof/GrassProof/Schedule.lean) | `grass_scheduler/src/{schedule,manager}/mod.rs` | Exported-seam resumption equivalence across arbitrary nesting, cursor progress, loop termination, and single-solver scheduling universality |
+| [`Schedule.lean`](proof/GrassProof/Schedule.lean) | `grass_scheduler/src/{schedule,manager}/mod.rs` | Exported-seam resumption equivalence across arbitrary nesting (no skipped/duplicate phases, latched branches, preserved loop counters), cursor progress, loop termination, and faithful embedding of structured integrators (sequences, conditionals, bounded/rollback loops) |
 | [`Coherence.lean`](proof/GrassProof/Coherence.lean) | `grass_scheduler/src/coherence.rs` | 3-state host/device coherence safety over unbounded traces, dirty-flag exactness, skipped-conditional & self-managed invariance |
 | [`RoutedExchange.lean`](proof/GrassProof/RoutedExchange.lean) | `grass_multi/src/routed_exchange.rs` | NBX deadlock freedom & termination, wraparound tag non-aliasing (`round % M`, `M ≥ 2`), root-bridge oracle equivalence, and lockstep failure agreement |
-| [`Placement.lean`](proof/GrassProof/Placement.lean) | `grass_multi/src/{multi,runner,port}.rs` | `Local SubApps ≡ Split P-rank MPI` trajectory equivalence and multi-solver coupling universality (Lie–Trotter, Strang, `m:n` multi-rate, Picard/Aitken rollback) |
+| [`Placement.lean`](proof/GrassProof/Placement.lean) | `grass_multi/src/{multi,runner,port}.rs` | `Local SubApps ≡ Split P-rank MPI` trajectory equivalence and constructive embeddings of Lie–Trotter (`K` solvers), Strang splitting, `m:n` multi-rate subcycling, and Picard/Aitken Δ² outer iteration with rollback |
 
 **Verify it yourself:**
 
