@@ -1,7 +1,7 @@
 /-!
 # Formal Verification of `MpiSparseRoutedExchange` (NBX + Lockstep Failure Agreement)
 
-Machine-checked Lean 4 proofs (pure `Init`/`Std`, zero `sorry`, zero custom `axiom`)
+Machine-checked Lean 4 proofs (pure `Init`/`Std`, no incomplete proofs, standard Lean axioms only)
 corresponding to `crates/grass_multi/src/routed_exchange.rs`:
 
 1. **Deadlock freedom & bounded termination** of the Hoefler–Siebert–Lumsdaine NBX
