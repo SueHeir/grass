@@ -414,7 +414,11 @@ pub trait System {
     }
 
     /// Executes the system with host-device coherence hooks when `coh_index` is present.
-    fn run_with_coherence(&mut self, resources: &[RefCell<Box<dyn Any>>], coh_index: Option<usize>) {
+    fn run_with_coherence(
+        &mut self,
+        resources: &[RefCell<Box<dyn Any>>],
+        coh_index: Option<usize>,
+    ) {
         if let Some(ci) = coh_index {
             crate::coherence::ensure_coherent(resources, ci, self.accesses(), self.name());
         }
@@ -676,7 +680,11 @@ impl<S: System, C: Condition> System for ConditionalSystem<S, C> {
             self.system.run(resources);
         }
     }
-    fn run_with_coherence(&mut self, resources: &[RefCell<Box<dyn Any>>], coh_index: Option<usize>) {
+    fn run_with_coherence(
+        &mut self,
+        resources: &[RefCell<Box<dyn Any>>],
+        coh_index: Option<usize>,
+    ) {
         if self.condition.evaluate_with_coherence(resources, coh_index) {
             self.system.run_with_coherence(resources, coh_index);
         }
@@ -968,7 +976,11 @@ impl System for SystemGroup {
         self.run_with_coherence(resources, None);
     }
 
-    fn run_with_coherence(&mut self, resources: &[RefCell<Box<dyn Any>>], coh_index: Option<usize>) {
+    fn run_with_coherence(
+        &mut self,
+        resources: &[RefCell<Box<dyn Any>>],
+        coh_index: Option<usize>,
+    ) {
         let max = self.info.max_iterations.unwrap_or(1);
         let mut iterations = 0;
 

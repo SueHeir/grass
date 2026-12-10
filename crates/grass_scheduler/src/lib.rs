@@ -838,8 +838,14 @@ mod tests {
         }
         let mut scheduler = Scheduler::default();
         scheduler.add_resource(ExecutionLog(Vec::new()));
-        scheduler.add_update_system(second.run_if(|| true).after("first_lbl"), TestSchedule::Force);
-        scheduler.add_update_system(first.run_if(|| true).label("first_lbl"), TestSchedule::Force);
+        scheduler.add_update_system(
+            second.run_if(|| true).after("first_lbl"),
+            TestSchedule::Force,
+        );
+        scheduler.add_update_system(
+            first.run_if(|| true).label("first_lbl"),
+            TestSchedule::Force,
+        );
         scheduler.organize_systems();
         scheduler.run();
         assert_eq!(

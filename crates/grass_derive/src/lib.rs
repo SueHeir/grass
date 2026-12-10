@@ -363,12 +363,9 @@ pub fn derive_stage_enum(input: TokenStream) -> TokenStream {
 
     for variant in variants {
         if !matches!(variant.fields, Fields::Unit) {
-            return syn::Error::new_spanned(
-                variant,
-                "StageEnum only supports unit enum variants",
-            )
-            .to_compile_error()
-            .into();
+            return syn::Error::new_spanned(variant, "StageEnum only supports unit enum variants")
+                .to_compile_error()
+                .into();
         }
         let ident = &variant.ident;
 

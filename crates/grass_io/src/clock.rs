@@ -104,7 +104,8 @@ mod tests {
         use std::cell::RefCell;
         use std::collections::HashMap;
 
-        let resources: Vec<RefCell<Box<dyn Any>>> = vec![RefCell::new(Box::new(SimClock::default()))];
+        let resources: Vec<RefCell<Box<dyn Any>>> =
+            vec![RefCell::new(Box::new(SimClock::default()))];
         let mut index = HashMap::new();
         index.insert(TypeId::of::<SimClock>(), 0);
 

@@ -456,10 +456,7 @@ impl RemoteMirrorPhysics {
         for (recv_index, unpack) in receivers.iter().enumerate() {
             let body = self.transport.try_recv().map_err(|source| {
                 RemotePumpError::Transport(RemoteTransportError::recv(
-                    &self.name,
-                    phase,
-                    recv_index,
-                    source,
+                    &self.name, phase, recv_index, source,
                 ))
             })?;
             unpack(&mut self.inner, &body, &self.name, phase, recv_index)

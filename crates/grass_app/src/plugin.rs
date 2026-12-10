@@ -390,8 +390,38 @@ pub(crate) mod sealed {
     impl_plugins_tuple!((P0, M0, 0), (P1, M1, 1));
     impl_plugins_tuple!((P0, M0, 0), (P1, M1, 1), (P2, M2, 2));
     impl_plugins_tuple!((P0, M0, 0), (P1, M1, 1), (P2, M2, 2), (P3, M3, 3));
-    impl_plugins_tuple!((P0, M0, 0), (P1, M1, 1), (P2, M2, 2), (P3, M3, 3), (P4, M4, 4));
-    impl_plugins_tuple!((P0, M0, 0), (P1, M1, 1), (P2, M2, 2), (P3, M3, 3), (P4, M4, 4), (P5, M5, 5));
-    impl_plugins_tuple!((P0, M0, 0), (P1, M1, 1), (P2, M2, 2), (P3, M3, 3), (P4, M4, 4), (P5, M5, 5), (P6, M6, 6));
-    impl_plugins_tuple!((P0, M0, 0), (P1, M1, 1), (P2, M2, 2), (P3, M3, 3), (P4, M4, 4), (P5, M5, 5), (P6, M6, 6), (P7, M7, 7));
+    impl_plugins_tuple!(
+        (P0, M0, 0),
+        (P1, M1, 1),
+        (P2, M2, 2),
+        (P3, M3, 3),
+        (P4, M4, 4)
+    );
+    impl_plugins_tuple!(
+        (P0, M0, 0),
+        (P1, M1, 1),
+        (P2, M2, 2),
+        (P3, M3, 3),
+        (P4, M4, 4),
+        (P5, M5, 5)
+    );
+    impl_plugins_tuple!(
+        (P0, M0, 0),
+        (P1, M1, 1),
+        (P2, M2, 2),
+        (P3, M3, 3),
+        (P4, M4, 4),
+        (P5, M5, 5),
+        (P6, M6, 6)
+    );
+    impl_plugins_tuple!(
+        (P0, M0, 0),
+        (P1, M1, 1),
+        (P2, M2, 2),
+        (P3, M3, 3),
+        (P4, M4, 4),
+        (P5, M5, 5),
+        (P6, M6, 6),
+        (P7, M7, 7)
+    );
 }

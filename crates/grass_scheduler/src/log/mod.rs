@@ -640,7 +640,10 @@ impl Scheduler {
                 }
             }
             for g in 0..stage_setup_groups.len().saturating_sub(1) {
-                let tail = node_id(&setup_prefix, stage_setup_groups[g].entries.last().unwrap().0);
+                let tail = node_id(
+                    &setup_prefix,
+                    stage_setup_groups[g].entries.last().unwrap().0,
+                );
                 let head = node_id(
                     &setup_prefix,
                     stage_setup_groups[g + 1].entries.first().unwrap().0,
