@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+readme = "README.md"
 description = "Pure MPI abstraction: CommBackend trait, CommResource wrapper, SingleProcessComm and MpiCommBackend backends"
 keywords = ["mpi", "communication", "simulation"]
 categories = ["simulation", "science"]

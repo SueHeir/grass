@@ -69,8 +69,7 @@ fn main() {
         .unwrap();
     assert!(status.success(), "minimal documented consumer must compile");
 
-    // A function-valued Serde default can disagree with Default. Metadata must
-    // invoke the parser's actual default function rather than guessing.
+    // Function-valued Serde defaults must override Default.
     fs::write(
         temp.join("src/main.rs"),
         r#"use grass_derive::ConfigDescription;
@@ -100,8 +99,7 @@ fn main() {
         String::from_utf8_lossy(&custom_default.stderr)
     );
 
-    // `Default` alone does not make a field optional to Serde. The field is
-    // still marked required, but its typed value makes the starter TOML valid.
+    // Default alone does not make a field optional to Serde.
     fs::write(
         temp.join("src/main.rs"),
         r##"use grass_derive::ConfigDescription;
@@ -137,9 +135,7 @@ fn main() {
         String::from_utf8_lossy(&required_field.stderr)
     );
 
-    // Members Serde deliberately does not deserialize are implementation
-    // state, not TOML fields.  Showing one in the reference would invite a
-    // key that either errors under deny_unknown_fields or is ignored.
+    // Skipped fields are absent from Serde's input contract and omitted from rendered TOML.
     fs::write(
         temp.join("src/main.rs"),
         r##"use grass_derive::ConfigDescription;

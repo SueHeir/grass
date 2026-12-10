@@ -1,9 +1,4 @@
 //! Process-level MPI role topology and bootstrap.
-//!
-//! A single executable can assign disjoint rank groups to solver roles, split
-//! raw `MPI_COMM_WORLD` once, and then hand each solver only its role-local
-//! communicator. Cross-role coupling continues to use raw-world ranks through
-//! the dedicated coupling layer.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -35,19 +30,14 @@ impl RoleSpec {
     }
 }
 
-/// Ordered, contiguous assignment of raw-world ranks to solver roles.
-///
-/// Roles receive colors in declaration order. Their rank ranges are also
-/// contiguous in declaration order, making the mapping deterministic and easy
-/// to audit from configuration alone.
+/// Contiguous declaration-order assignment of raw-world ranks to solver roles.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoleTopology {
     roles: Vec<RoleSpec>,
 }
 
 impl RoleTopology {
-    /// Construct and validate a role topology independent of a particular MPI
-    /// world size. World-size equality is checked by [`assign`](Self::assign).
+    /// Construct and validate a role topology; world-size equality is checked by [`assign`](Self::assign).
     pub fn new(roles: impl IntoIterator<Item = RoleSpec>) -> Result<Self, RoleTopologyError> {
         let roles: Vec<RoleSpec> = roles.into_iter().collect();
         if roles.is_empty() {
@@ -81,10 +71,7 @@ impl RoleTopology {
         self.roles.iter().map(RoleSpec::ranks).sum()
     }
 
-    /// Half-open raw-world rank range occupied by the named role, if present.
-    ///
-    /// Cross-role couplers use this to resolve a peer role's coupling rank
-    /// without re-deriving the contiguous declaration-order layout by hand.
+    /// Half-open raw-world rank range occupied by `name`, if present.
     pub fn role_world_range(&self, name: &str) -> Option<std::ops::Range<i32>> {
         let mut start = 0;
         for role in &self.roles {
@@ -245,27 +232,16 @@ impl fmt::Display for RoleTopologyError {
 
 impl std::error::Error for RoleTopologyError {}
 
-/// How a single binary should compose its solver roles.
-///
-/// This is the one declarative knob that distinguishes an in-process
-/// composition from an MPI role split. It is read from configuration
-/// *before* any App is built, so the composition code downstream never
-/// branches on a launch flag.
+/// Composition mode selecting in-process coupling vs. an MPI role split.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TopologyMode {
-    /// Pick [`Local`](Self::Local) at world size 1 and [`Split`](Self::Split)
-    /// when the launched world exactly matches the configured role ranks.
-    /// Any other world size is rejected rather than guessed.
+    /// Select [`Local`](Self::Local) at world size 1, [`Split`](Self::Split) when world size matches configured ranks, else error.
     #[default]
     Auto,
-    /// Compose every role inside one process over an in-memory transport.
-    /// Rejected when launched with more than one rank, so a stale `local`
-    /// config under `mpirun -np N>1` fails closed instead of silently
-    /// running N duplicate serial copies.
+    /// Compose all roles in one process; rejected if world size > 1.
     Local,
-    /// Split raw `MPI_COMM_WORLD` into one role-local communicator per role.
-    /// Requires the launched world size to equal the configured rank total.
+    /// Split raw `MPI_COMM_WORLD` into one communicator per role; rejected if world size != configured total.
     Split,
 }
 
@@ -278,19 +254,7 @@ pub struct RoleConfig {
     pub ranks: i32,
 }
 
-/// Declarative bootstrap topology, deserialized from a `[topology]` TOML
-/// table before any App is constructed.
-///
-/// ```toml
-/// [topology]
-/// mode = "auto"          # auto | local | split
-/// [[topology.role]]
-/// name = "a"
-/// ranks = 1
-/// [[topology.role]]
-/// name = "b"
-/// ranks = 1
-/// ```
+/// Declarative `[topology]` TOML configuration parsed before App construction.
 #[derive(Clone, Debug, PartialEq, Eq, Default, serde::Deserialize)]
 pub struct TopologyConfig {
     /// Composition mode. Defaults to [`TopologyMode::Auto`].
@@ -302,8 +266,7 @@ pub struct TopologyConfig {
 }
 
 impl TopologyConfig {
-    /// Build and validate the [`RoleTopology`] this config declares. Applies
-    /// the same name/rank-count rules as [`RoleTopology::new`].
+    /// Build and validate the [`RoleTopology`] declared by this config.
     pub fn topology(&self) -> Result<RoleTopology, RoleTopologyError> {
         RoleTopology::new(
             self.roles
@@ -312,9 +275,7 @@ impl TopologyConfig {
         )
     }
 
-    /// Resolve this declaration against the launched raw-world size into a
-    /// concrete [`TopologyPlan`]. Fails closed on every ambiguous or
-    /// mismatched combination rather than degrading to a default.
+    /// Resolve this config against `world_size`, failing closed on mismatch or ambiguity.
     pub fn resolve(&self, world_size: i32) -> Result<TopologyPlan, BootstrapError> {
         let topology = self.topology()?;
         let required = topology.required_world_size();
@@ -369,8 +330,7 @@ pub fn config_digest(bytes: &[u8]) -> u64 {
     hash
 }
 
-/// Declarative bootstrap resolution failure. Every variant is a fail-closed
-/// rejection: the binary refuses to compose rather than guess.
+/// Declarative bootstrap resolution failure.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BootstrapError {
     /// The declared roles are themselves invalid.
@@ -434,38 +394,32 @@ impl std::error::Error for BootstrapError {}
 
 /// Process-owned role bootstrap for a single-binary split MPI run.
 ///
-/// Construct this before any solver plugin calls `get_mpi_world()`. The split
-/// makes that accessor return this process's role-local solver communicator.
-/// Call [`finalize`](Self::finalize) only after every App and communication
-/// resource has been dropped.
+/// Construct before any call to [`crate::get_mpi_world`]; call [`finalize`](Self::finalize)
+/// only after all communicator-backed resources drop.
 #[cfg(feature = "mpi_backend")]
 pub struct MpiRuntime {
     topology: RoleTopology,
     assignment: RoleAssignment,
 }
 
-/// The composition a single-binary launch resolved to from its declarative
-/// [`TopologyConfig`]. The caller matches on this once, at startup, and the
-/// downstream App composition never re-checks how it was launched.
+/// Resolved startup composition from [`MpiRuntime::bootstrap`].
 #[cfg(feature = "mpi_backend")]
 pub enum Bootstrap {
-    /// This process should compose every role locally over an in-memory
-    /// transport. Carries the validated topology for role enumeration.
+    /// Compose every role locally in one process.
     Local {
-        /// The validated role layout.
+        /// Validated role layout.
         topology: RoleTopology,
     },
-    /// Raw `MPI_COMM_WORLD` was split and this process owns exactly one role.
+    /// Raw `MPI_COMM_WORLD` was split and this process owns one role.
     Split {
-        /// The initialized role runtime for this process.
+        /// Initialized role runtime for this process.
         runtime: MpiRuntime,
     },
 }
 
 #[cfg(feature = "mpi_backend")]
 impl MpiRuntime {
-    /// Initialize MPI as needed, resolve this process's role, and split raw
-    /// `MPI_COMM_WORLD` into the role-local solver communicator.
+    /// Initialize MPI, resolve this rank's role, and split `MPI_COMM_WORLD`.
     pub fn initialize(topology: RoleTopology) -> Result<Self, MpiRuntimeError> {
         let world_rank = crate::world_rank();
         let world_size = crate::world_size();
@@ -477,14 +431,10 @@ impl MpiRuntime {
         })
     }
 
-    /// Resolve a declarative [`TopologyConfig`] against the launched raw-world
-    /// size and return the composition this process should perform.
+    /// Resolve `config` against the launched world size and split `MPI_COMM_WORLD` if needed.
     ///
-    /// `config_digest` is a digest of the exact configuration bytes this rank
-    /// parsed (see [`config_digest`]). For a split launch every rank's digest
-    /// is compared with a collective over raw `MPI_COMM_WORLD`; a disagreement
-    /// is rejected before any communicator is split. All ranks must call this,
-    /// as the identity check is a collective.
+    /// Collective over raw `MPI_COMM_WORLD` in split mode: verifies every rank
+    /// passes the same `config_digest` before splitting.
     pub fn bootstrap(
         config: &TopologyConfig,
         config_digest: u64,
@@ -493,7 +443,6 @@ impl MpiRuntime {
         match config.resolve(world_size)? {
             TopologyPlan::Local(topology) => Ok(Bootstrap::Local { topology }),
             TopologyPlan::Split(topology) => {
-                // Cross-rank config identity, before the world is split.
                 if !crate::all_uniform_u64(config_digest) {
                     return Err(MpiRuntimeError::Bootstrap(BootstrapError::ConfigMismatch));
                 }
@@ -525,18 +474,12 @@ impl MpiRuntime {
         crate::MpiCommBackend::new(crate::get_mpi_world())
     }
 
-    /// Return this role's solver communicator as an MPI Fortran handle.
-    ///
-    /// A Fortran handle is the portable integer representation intended for
-    /// crossing an FFI boundary. Native libraries should recover the C
-    /// communicator with `MPI_Comm_f2c` rather than assuming `MPI_Comm` is an
-    /// integer or reusing `MPI_COMM_WORLD`.
+    /// Return this role's solver communicator as an MPI Fortran handle (`MPI_Comm_f2c`).
     pub fn solver_comm_fortran_handle(&self) -> std::os::raw::c_int {
         crate::get_mpi_world_fortran_handle()
     }
 
-    /// Finalize MPI after all Apps and communicator-backed resources have been
-    /// dropped. Consumes the runtime to prevent accidental reuse.
+    /// Finalize MPI after all Apps and communicator-backed resources drop.
     pub fn finalize(self) {
         crate::finalize_mpi();
     }

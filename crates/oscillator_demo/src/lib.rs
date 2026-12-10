@@ -1,15 +1,14 @@
-//! A small, pedagogical harmonic-oscillator scientific library.
+//! Pedagogical harmonic-oscillator library for GRASS examples.
 //!
-//! The crate is deliberately simulation-neutral: it owns one oscillator's
-//! state, semi-implicit-Euler integrator, configuration, and exchange value.
-//! Applications decide how many instances exist and how they are coupled.
+//! Provides one oscillator's state, semi-implicit-Euler integrator, config, and
+//! typed position port; applications own instance count and coupling.
 
 use std::marker::PhantomData;
 
 use grass_app::{App, ConfigDescription, Plugin};
-use grass_derive::ConfigDescription as DeriveConfigDescription;
+use grass_derive::{ConfigDescription as DeriveConfigDescription, ScheduleSet};
 use grass_io::{Config, DescribedConfig};
-use grass_scheduler::{Res, ResMut, ScheduleSet};
+use grass_scheduler::{Res, ResMut};
 use serde::{Deserialize, Serialize};
 
 /// Position and velocity owned by one oscillator solver.
@@ -27,8 +26,7 @@ pub struct PeerPosition(pub f64);
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct OscillatorPosition(pub f64);
 
-/// A source-distinguished typed port payload. The marker is supplied by the
-/// application, allowing two oscillator instances to publish independently.
+/// Source-tagged port payload for publishing an oscillator position.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PositionPort<Source> {
     pub position: OscillatorPosition,
@@ -97,21 +95,12 @@ impl Default for OscillatorConfig {
 }
 
 /// Local schedule for the library integrator.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, ScheduleSet)]
 pub enum OscillatorSchedule {
     Integrate,
 }
-impl ScheduleSet for OscillatorSchedule {
-    fn to_index(&self) -> u32 {
-        0
-    }
-    fn name(&self) -> &'static str {
-        "OscillatorIntegrate"
-    }
-}
 
-/// Advance one semi-implicit-Euler step. A coupling layer updates
-/// [`PeerPosition`] between calls; this library does not know the peer.
+/// Advance one semi-implicit-Euler step using the current [`PeerPosition`].
 pub fn integrate(
     mut state: ResMut<OscillatorState>,
     peer: Res<PeerPosition>,

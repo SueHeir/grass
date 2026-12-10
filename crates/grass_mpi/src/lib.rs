@@ -1,71 +1,17 @@
-//! Pure MPI abstraction layer.
+//! MPI communication abstraction and process-level communicator lifecycle.
 //!
-//! Provides [`CommBackend`] as the communication interface, [`CommResource`] as a
-//! resource wrapper, and two backends:
-//! - [`SingleProcessComm`]: no-op backend for serial runs
-//! - [`MpiCommBackend`]: real MPI backend (behind the `mpi_backend` feature)
+//! Provides [`CommBackend`], [`CommResource`], a serial [`SingleProcessComm`],
+//! and (behind `mpi_backend`) `MpiCommBackend` plus `MpiRuntime` bootstrap.
 //!
-//! # How to wire a backend
+//! # Lifecycle (`mpi_backend`)
 //!
-//! Consumers don't construct a backend by hand and pass it around — they put a
-//! `CommResource` into the scheduler so systems can take it as
-//! `Res<CommResource>`. There is no `CommPlugin` in this crate; the wiring
-//! lives in the consumer (e.g. a setup system in your `App`).
-//!
-//! **Parallel path** (with the `mpi_backend` feature):
-//!
-//! ```rust,ignore
-//! use grass_mpi::*;
-//!
-//! // 1. (MPMD only) split MPI_COMM_WORLD once, before any get_mpi_world().
-//! init_app_color(0);
-//!
-//! // 2. Grab this app's communicator (the color-split intra-comm if step 1 ran).
-//! let world = get_mpi_world();
-//!
-//! // 3. Build the real backend and wrap it as a resource.
-//! let comm = CommResource(Box::new(MpiCommBackend::new(world)));
-//! scheduler.add_resource(comm); // now available as Res<CommResource>
-//! ```
-//!
-//! **Serial path** (no feature, or a single-process run): use the no-op
-//! backend — every collective is the identity and point-to-point is never
-//! reached (see the [`SingleProcessComm`] contract below):
-//!
-//! ```rust,ignore
-//! use grass_mpi::{CommResource, SingleProcessComm};
-//! let comm = CommResource(Box::new(SingleProcessComm::new()));
-//! scheduler.add_resource(comm);
-//! ```
-//!
-//! # Lifecycle & ordering
-//!
-//! 1. **`init_app_color(color)` once, before the first `get_mpi_world()`.**
-//!    It color-splits `MPI_COMM_WORLD` for MPMD launches
-//!    (`mpirun -np N1 ./a : -np N2 ./b`); calling it after a backend already
-//!    captured the world is too late and is rejected. Repeating the call with
-//!    the same color is a no-op; repeating it with a different color is rejected.
-//!    Skip it entirely for SPMD/single-binary runs.
-//! 2. **Two communicator views:**
-//!    - [`get_mpi_world`] returns the **color-split intra-comm** (this binary's
-//!      own ranks) when `init_app_color` ran, else raw WORLD. This is what a
-//!      backend should normally capture.
-//!    - [`get_mpi_world_raw`] / [`world_rank`] / [`world_size`] always go to
-//!      the **raw `MPI_COMM_WORLD`**, so MPMD couplers can address peers in
-//!      *other* binaries by absolute world rank (this is what
-//!      `grass_multi`'s transport uses).
-//! 3. **`finalize_mpi()` after every `CommResource` has dropped** (i.e. after
-//!    the last `App` is finished). It calls `MPI_Finalize`; using any comm
-//!    afterward is undefined.
-//!
-//! ## The `unsafe impl Send/Sync` promise
-//!
-//! [`MpiCommBackend`] (and the internal intra-comm storage) carry hand-written
-//! `unsafe impl Send for .. {}` / `Sync` so they can live in the scheduler's
-//! resource table and a `static`. The soundness rests on a usage promise, not
-//! on MPI's own thread-safety: **all MPI calls happen on a single thread**
-//! (the simulation is single-threaded per rank). Do not share a
-//! `CommResource` across OS threads.
+//! - Call `init_app_color` (or `MpiRuntime::bootstrap`) before the first
+//!   `get_mpi_world` to split `MPI_COMM_WORLD` by role/color.
+//! - `get_mpi_world` returns the split intra-comm when initialized, else raw
+//!   `MPI_COMM_WORLD`; `get_mpi_world_raw`, `world_rank`, and `world_size`
+//!   always query raw `MPI_COMM_WORLD`.
+//! - Call [`finalize_mpi`] only after all communicator-backed resources drop.
+//! - All MPI calls must happen on a single thread per rank.
 
 #![warn(missing_docs)]
 
@@ -79,30 +25,14 @@ pub use runtime::{
 #[cfg(feature = "mpi_backend")]
 pub use runtime::{Bootstrap, MpiRuntime, MpiRuntimeError};
 
-/// The `grass_mpi` application prelude.
-///
-/// Import this when wiring a communication resource into an application. A
-/// custom communication backend implements [`CommBackend`] explicitly at the
-/// crate root; it is intentionally not hidden behind a broader convenience
-/// import.
-///
-/// The prelude does not put [`CommBackend`] in scope. This compile-fail example
-/// is also a regression test for that boundary: an application that only needs
-/// the serial resource can use the prelude, while a library that calls the
-/// backend trait must name that contract explicitly.
+/// Application-wiring prelude; omits [`CommBackend`] so backend callers name it explicitly.
 ///
 /// ```compile_fail
 /// use grass_mpi::prelude::*;
 ///
 /// let comm = SingleProcessComm::new();
-/// let _rank = comm.rank(); // `CommBackend` is not imported by the prelude.
+/// let _rank = comm.rank();
 /// ```
-///
-/// With the `mpi_backend` feature, the prelude includes the complete ordinary
-/// application-wiring lifecycle: optionally split an MPMD application before
-/// acquiring its communicator, build the resource, and finalize after the
-/// resource is dropped. This `no_run` example is a feature-gated compile-pass
-/// regression for that promise.
 ///
 /// ```no_run
 /// # #[cfg(feature = "mpi_backend")]
@@ -135,96 +65,61 @@ use mpi::collective::SystemOperation;
 #[cfg(feature = "mpi_backend")]
 use mpi::traits::{Communicator, CommunicatorCollectives, Destination, Source};
 
-// ── Batched non-blocking sendrecv ────────────────────────────────────────────
-
-/// One element of a batched non-blocking sendrecv (see
-/// [`CommBackend::sendrecv_batch_f64_into`]). Each op sends `send_buf` to `dest`
-/// while receiving from `source` into `recv_buf`. A `dest`/`source` of `-1`
-/// disables that half (send-only or recv-only at a non-periodic boundary).
+/// One independent send/recv pair for [`CommBackend::sendrecv_batch_f64_into`].
 ///
-/// The caller must size `recv_buf` to the exact expected element count — like
-/// [`CommBackend::sendrecv_f64_into`], no probe is performed. All ops in a batch
-/// must be mutually independent (disjoint `recv_buf`s, and no send may depend on
-/// another op's receive completing): the backend posts every send and receive
-/// concurrently and only then waits on all of them.
+/// A `dest` or `source` of `-1` disables that half. `recv_buf` must be
+/// pre-sized to the exact expected element count, and ops in a batch must be
+/// mutually independent with disjoint buffers.
 pub struct SendRecvOp<'a> {
-    /// Destination rank the send buffer is delivered to.
+    /// Destination rank, or `-1` for recv-only.
     pub dest: i32,
     /// Elements sent to `dest`.
     pub send_buf: &'a [f64],
-    /// Source rank the receive buffer is filled from.
+    /// Source rank, or `-1` for send-only.
     pub source: i32,
-    /// Pre-sized destination buffer for elements received from `source`.
+    /// Pre-sized buffer for elements received from `source`.
     pub recv_buf: &'a mut [f64],
 }
 
-// ── CommBackend trait ────────────────────────────────────────────────────────
-
-/// Abstraction over MPI or single-process communication.
+/// Abstraction over MPI and single-process communication.
 ///
-/// # Serial-fallback contract
-///
-/// [`SingleProcessComm`] implements the collectives as the identity
-/// (`all_reduce_*` return their input, `barrier` is a no-op) but leaves every
-/// point-to-point method as `unreachable!`. That is deliberate, not a stub:
-/// on one rank every neighbor *is* this rank, so callers must take their
-/// `to_proc == rank` local-copy branch and never reach `send_f64` / `recv_f64`
-/// / `sendrecv_f64*`. The lone exception is
-/// [`sendrecv_batch_f64_into`](Self::sendrecv_batch_f64_into), which the serial
-/// backend services directly by copying each op's send buffer into its recv
-/// buffer (periodic self-exchange).
+/// On [`SingleProcessComm`], collectives are identities, point-to-point methods
+/// are `unreachable!` (callers handle local copies directly), and
+/// [`sendrecv_batch_f64_into`](Self::sendrecv_batch_f64_into) copies each op's
+/// send buffer into its receive buffer.
 pub trait CommBackend: Send + Sync + 'static {
-    /// This process's rank within the communicator (`0` for serial).
+    /// Rank within the communicator (`0` for serial).
     fn rank(&self) -> i32;
     /// Number of ranks in the communicator (`1` for serial).
     fn size(&self) -> i32;
-    /// Cartesian process-grid dimensions `[nx, ny, nz]` of the rank decomposition.
+    /// Cartesian process-grid dimensions `[nx, ny, nz]`.
     fn processor_decomposition(&self) -> [i32; 3];
-    /// This rank's `[ix, iy, iz]` coordinate within the process grid.
+    /// This rank's `[ix, iy, iz]` coordinate in the process grid.
     fn processor_position(&self) -> [i32; 3];
-    /// Record the process-grid shape and this rank's position in it.
+    /// Record the process-grid shape and this rank's coordinate.
     fn set_processor_grid(&mut self, decomp: [i32; 3], position: [i32; 3]);
-    /// Sum `local` across all ranks and return the result to every rank.
+    /// Sum `local` across all ranks.
     fn all_reduce_sum_f64(&self, local: f64) -> f64;
-    /// Min of `local` across all ranks, returned to every rank (e.g. global dt).
+    /// Minimum of `local` across all ranks.
     fn all_reduce_min_f64(&self, local: f64) -> f64;
-    /// Block until every rank reaches this point.
+    /// Block until every rank reaches this barrier.
     fn barrier(&self);
-
-    // Point-to-point communication for borders/exchange/reverse_send_force
-    /// Send `buf` to rank `dest`. `unreachable!` on the serial backend.
+    /// Send `buf` to rank `dest`. Panics (`unreachable!`) on [`SingleProcessComm`].
     fn send_f64(&self, dest: i32, buf: &[f64]);
-    /// Receive a `Vec<f64>` from rank `source`. `unreachable!` on the serial backend.
+    /// Receive a `Vec<f64>` from rank `source`. Panics (`unreachable!`) on [`SingleProcessComm`].
     fn recv_f64(&self, source: i32) -> Vec<f64>;
-    /// Receive a `Vec<f64>` from any rank. `unreachable!` on the serial backend.
+    /// Receive a `Vec<f64>` from any rank. Panics (`unreachable!`) on [`SingleProcessComm`].
     fn recv_f64_any(&self) -> Vec<f64>;
-    /// Deadlock-free combined send-to-`dest` / receive-from-`source` (probes for
-    /// the recv length, then allocates). `unreachable!` on the serial backend.
+    /// Deadlock-free send to `dest` and probe-allocated receive from `source`.
     fn sendrecv_f64(&self, dest: i32, send_buf: &[f64], source: i32) -> Vec<f64>;
-    /// Deadlock-free sendrecv with a **known** receive length, into a caller-owned
-    /// buffer. Avoids the `MPI_Probe` + per-call heap allocation that `sendrecv_f64`
-    /// incurs: the caller resizes `recv_buf` to the exact expected element count and
-    /// the message is received directly into it. Used by the per-step ghost
-    /// forward/reverse comm, where `SwapData` already records the recv count.
+    /// Probe-free, deadlock-free sendrecv into a caller-sized `recv_buf`.
     fn sendrecv_f64_into(&self, dest: i32, send_buf: &[f64], source: i32, recv_buf: &mut [f64]);
-    /// Post a batch of non-blocking sendrecv ops and wait for all to complete.
-    ///
-    /// Each op's send (`Isend`) and receive (`Irecv`) are posted up front and
-    /// all are in flight concurrently, so the latency of mutually-independent
-    /// swaps overlaps instead of serializing one `sendrecv` at a time. This is
-    /// the overlap counterpart to [`sendrecv_f64_into`](Self::sendrecv_f64_into):
-    /// same probe-free, caller-sized `recv_buf` contract, applied to a whole
-    /// round of swaps at once. The caller is responsible for batching only
-    /// independent ops together (see [`SendRecvOp`]).
+    /// Post all [`SendRecvOp`]s concurrently and wait for completion.
     fn sendrecv_batch_f64_into(&self, ops: &mut [SendRecvOp<'_>]);
-
-    /// Like [`sendrecv_batch_f64_into`](Self::sendrecv_batch_f64_into) but runs
-    /// `overlap` *while the swaps are in flight* — the interior/boundary overlap
-    /// primitive (roadmap step 4): post every Isend/Irecv, run independent local
-    /// work (e.g. computing forces on interior atoms that need no ghosts), then
-    /// wait. `overlap` must not touch the ops' send/recv buffers. The default
-    /// impl runs `overlap` then a blocking batch (correct, but no concurrency);
-    /// the MPI backend overrides it to truly overlap.
+    /// Post all [`SendRecvOp`]s, run `overlap` while in flight, then wait.
+    ///
+    /// `overlap` must not access any op's send or receive buffer. The default
+    /// implementation runs `overlap` before blocking on the batch.
     fn sendrecv_batch_overlap_f64_into(
         &self,
         ops: &mut [SendRecvOp<'_>],
@@ -235,9 +130,7 @@ pub trait CommBackend: Send + Sync + 'static {
     }
 }
 
-// ── CommResource ─────────────────────────────────────────────────────────────
-
-/// Wraps a [`CommBackend`] implementation, used as `Res<CommResource>` in systems.
+/// Resource wrapper around a boxed [`CommBackend`].
 pub struct CommResource(pub Box<dyn CommBackend>);
 
 impl Deref for CommResource {
@@ -253,9 +146,7 @@ impl DerefMut for CommResource {
     }
 }
 
-// ── SingleProcessComm backend ────────────────────────────────────────────────
-
-/// No-op communication backend for single-process simulations.
+/// No-op communication backend for single-process runs.
 pub struct SingleProcessComm {
     processor_decomposition: [i32; 3],
     processor_position: [i32; 3],
@@ -304,8 +195,6 @@ impl CommBackend for SingleProcessComm {
     }
     fn barrier(&self) {}
 
-    // Single-process always hits the to_proc == rank (local copy) branch,
-    // so actual send/recv is never called.
     fn send_f64(&self, _dest: i32, _buf: &[f64]) {
         unreachable!("SingleProcessComm::send_f64 should never be called");
     }
@@ -338,26 +227,16 @@ impl CommBackend for SingleProcessComm {
     }
 }
 
-// ── MPI backend ──────────────────────────────────────────────────────────────
-
 #[cfg(feature = "mpi_backend")]
 static MPI_UNIVERSE: Mutex<Option<mpi::environment::Universe>> = Mutex::new(None);
 
-/// MPMD intra-comm: when set, [`get_mpi_world`] returns this color-split
-/// sub-communicator instead of the raw `MPI_COMM_WORLD`. Set once at
-/// process startup via [`init_app_color`]. The bootstrap accessors
-/// [`world_rank`] / [`world_size`] always go to raw WORLD regardless, so
-/// MPMD couplers can still address peers by absolute world rank.
-///
-/// The wrapper makes `SimpleCommunicator` `Sync` for static storage. Same
-/// hand-promise as `MpiCommBackend` below — single-threaded MPI use only.
 #[cfg(feature = "mpi_backend")]
 struct IntraComm {
     color: i32,
     comm: mpi::topology::SimpleCommunicator,
 }
 
-// SAFETY: GRASS runs MPI calls from a single thread; static storage requires Send + Sync.
+// SAFETY: GRASS executes MPI calls on a single thread per rank; static storage requires Send + Sync.
 #[cfg(feature = "mpi_backend")]
 unsafe impl Send for IntraComm {}
 // SAFETY: See `Send` impl above.
@@ -377,23 +256,20 @@ static MPI_LIFECYCLE: Mutex<MpiLifecycle> = Mutex::new(MpiLifecycle {
     raw_world_fixed: false,
 });
 
-/// Error returned when [`try_init_app_color`] would violate the MPI bootstrap
-/// lifecycle.
+/// Error returned when [`try_init_app_color`] violates the MPI bootstrap lifecycle.
 #[cfg(feature = "mpi_backend")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InitAppColorError {
-    /// `get_mpi_world()` already returned raw `MPI_COMM_WORLD`, so a later
-    /// color split would disagree with the communicator already handed to the
-    /// app.
+    /// [`get_mpi_world`] already returned raw `MPI_COMM_WORLD`.
     CommunicatorAlreadyFixed {
-        /// The requested MPMD color.
+        /// Requested MPMD color.
         requested: i32,
     },
-    /// The process was already initialized with another color.
+    /// The process was already initialized with a different color.
     DifferentColor {
-        /// The color already used to split `MPI_COMM_WORLD`.
+        /// Existing split color.
         existing: i32,
-        /// The newly requested color.
+        /// Newly requested color.
         requested: i32,
     },
 }
@@ -430,28 +306,19 @@ fn world_from_universe_or_external_init(
         if let Some(universe) = mpi::initialize() {
             *guard = Some(universe);
         } else {
-            // MPI was initialized outside rsmpi (for example by a C library such
-            // as p4est). In that case rsmpi cannot own a `Universe`, but it can
-            // still wrap the live system communicator.
+            // MPI was initialized externally (e.g. by a C library); wrap the live world without owning Universe.
             return mpi::topology::SimpleCommunicator::world();
         }
     }
     guard.as_ref().unwrap().world()
 }
 
-/// Returns this app's communicator: the intra-comm registered by
-/// [`init_app_color`] if MPMD-style bootstrap was performed, otherwise raw
-/// `MPI_COMM_WORLD`. The code that builds the [`CommResource`] (typically a
-/// backend-wiring setup system in your `App`; see the crate-level "How to
-/// wire a backend" example) should call this so each binary in an MPMD launch
-/// sees only its own subset of ranks.
+/// Return this app's communicator: the split intra-comm from [`init_app_color`] if set, else raw `MPI_COMM_WORLD`.
 #[cfg(feature = "mpi_backend")]
 pub fn get_mpi_world() -> mpi::topology::SimpleCommunicator {
     let mut lifecycle = MPI_LIFECYCLE.lock().unwrap();
     if let Some(intra) = lifecycle.intra.as_ref() {
-        // Each `SimpleCommunicator` owns and frees a user communicator. An MPI
-        // duplicate gives the caller independent ownership while the lifecycle
-        // retains the original split communicator.
+        // Duplicate so each caller owns and frees its communicator independently of `MPI_LIFECYCLE`.
         use mpi::topology::Communicator;
         return intra.comm.duplicate();
     }
@@ -461,10 +328,7 @@ pub fn get_mpi_world() -> mpi::topology::SimpleCommunicator {
     world_from_universe_or_external_init(&mut guard)
 }
 
-/// Return the process-owned solver communicator as an MPI Fortran handle.
-///
-/// The handle remains valid until [`finalize_mpi`] and is intended for native
-/// solver libraries that convert it back with `MPI_Comm_f2c`.
+/// Return this app's communicator as an MPI Fortran handle (`MPI_Comm_f2c`), valid until [`finalize_mpi`].
 #[cfg(feature = "mpi_backend")]
 pub fn get_mpi_world_fortran_handle() -> std::os::raw::c_int {
     use mpi::raw::AsRaw;
@@ -482,12 +346,10 @@ pub fn get_mpi_world_fortran_handle() -> std::os::raw::c_int {
     unsafe { mpi::ffi::RSMPI_Comm_c2f(world.as_raw()) }
 }
 
-/// Fallible form of [`init_app_color`].
+/// Split `MPI_COMM_WORLD` by `color` so [`get_mpi_world`] returns this color's intra-comm.
 ///
-/// This is idempotent only when called again with the same `color`. It returns
-/// [`InitAppColorError::DifferentColor`] for a second, different color and
-/// [`InitAppColorError::CommunicatorAlreadyFixed`] if [`get_mpi_world`] already
-/// returned raw `MPI_COMM_WORLD`.
+/// Idempotent for the same `color`; returns [`InitAppColorError`] on a
+/// different color or if [`get_mpi_world`] already returned raw `MPI_COMM_WORLD`.
 #[cfg(feature = "mpi_backend")]
 pub fn try_init_app_color(color: i32) -> Result<(), InitAppColorError> {
     use mpi::topology::Communicator;
@@ -521,23 +383,16 @@ pub fn try_init_app_color(color: i32) -> Result<(), InitAppColorError> {
     Ok(())
 }
 
-/// MPMD bootstrap: split `MPI_COMM_WORLD` by `color` so each binary in a
-/// `mpirun -np N1 ./a : -np N2 ./b` launch sees only its own intra-comm
-/// from [`get_mpi_world`]. Each color value yields a disjoint sub-communicator
-/// — by convention `color = 0` for the first binary, `1` for the second, etc.
+/// Split `MPI_COMM_WORLD` by `color` before the first [`get_mpi_world`].
 ///
-/// Call **once**, **before** the first [`get_mpi_world`] (so the code that
-/// builds the [`CommResource`] picks up the intra-comm). Idempotent if called
-/// twice with the same color. Panics with an actionable message if called with a
-/// different color, or after [`get_mpi_world`] already returned raw
-/// `MPI_COMM_WORLD`. Use [`try_init_app_color`] to handle those violations.
+/// Idempotent for the same `color`; panics on a different color or after
+/// [`get_mpi_world`] has already returned raw `MPI_COMM_WORLD`.
 #[cfg(feature = "mpi_backend")]
 pub fn init_app_color(color: i32) {
     try_init_app_color(color).expect("init_app_color lifecycle violation");
 }
 
-/// Drop the MPI universe, calling MPI_Finalize. Must be called after all
-/// `Comm` resources have been dropped (i.e. after the last `App` is done).
+/// Drop the MPI universe and call `MPI_Finalize`; call only after all communicators drop.
 #[cfg(feature = "mpi_backend")]
 pub fn finalize_mpi() {
     let mut lifecycle = MPI_LIFECYCLE.lock().unwrap();
@@ -546,18 +401,14 @@ pub fn finalize_mpi() {
     *guard = None;
 }
 
-/// Raw `MPI_COMM_WORLD` regardless of any [`init_app_color`] split — for
-/// MPMD couplings that need to address peers in other binaries by absolute
-/// world rank.
+/// Return raw `MPI_COMM_WORLD`, bypassing any [`init_app_color`] split.
 #[cfg(feature = "mpi_backend")]
 pub fn get_mpi_world_raw() -> mpi::topology::SimpleCommunicator {
     let mut guard = MPI_UNIVERSE.lock().unwrap();
     world_from_universe_or_external_init(&mut guard)
 }
 
-/// This rank's absolute position in `MPI_COMM_WORLD` — always raw WORLD,
-/// never the color-split intra-comm. For MPMD bootstrap code that needs to
-/// address a peer in another binary by world rank.
+/// Return this process's rank in raw `MPI_COMM_WORLD`.
 #[cfg(feature = "mpi_backend")]
 pub fn world_rank() -> i32 {
     use mpi::topology::Communicator;
@@ -565,8 +416,7 @@ pub fn world_rank() -> i32 {
     world_from_universe_or_external_init(&mut guard).rank()
 }
 
-/// Total ranks in `MPI_COMM_WORLD` (raw WORLD, not the intra-comm). See
-/// [`world_rank`].
+/// Return total ranks in raw `MPI_COMM_WORLD`.
 #[cfg(feature = "mpi_backend")]
 pub fn world_size() -> i32 {
     use mpi::topology::Communicator;
@@ -574,10 +424,7 @@ pub fn world_size() -> i32 {
     world_from_universe_or_external_init(&mut guard).size()
 }
 
-/// Return `true` iff every rank of raw `MPI_COMM_WORLD` passed the same
-/// `value`. Implemented as a min/max all-reduce over raw WORLD, so it is a
-/// collective: every rank must call it. Used by the bootstrap to verify that
-/// a single-binary launch parsed an identical configuration on every rank.
+/// Collective over raw `MPI_COMM_WORLD` returning `true` iff every rank passes the same `value`.
 #[cfg(feature = "mpi_backend")]
 pub fn all_uniform_u64(value: u64) -> bool {
     let world = get_mpi_world_raw();
@@ -589,11 +436,11 @@ pub fn all_uniform_u64(value: u64) -> bool {
 }
 
 #[cfg(not(feature = "mpi_backend"))]
-/// No-op MPI finalizer used when the real MPI backend is disabled.
+/// No-op finalizer when `mpi_backend` is disabled.
 pub fn finalize_mpi() {}
 
 #[cfg(feature = "mpi_backend")]
-/// Real MPI backend wrapping an mpi `SimpleCommunicator` (behind the `mpi_backend` feature).
+/// MPI-backed [`CommBackend`] wrapping an `rsmpi` [`SimpleCommunicator`](mpi::topology::SimpleCommunicator).
 pub struct MpiCommBackend {
     world: mpi::topology::SimpleCommunicator,
     rank: i32,
@@ -678,7 +525,6 @@ impl CommBackend for MpiCommBackend {
     }
 
     fn sendrecv_f64(&self, dest: i32, send_buf: &[f64], source: i32) -> Vec<f64> {
-        // Non-blocking send + blocking recv: deadlock-free for any dest/source combination
         let world = &self.world;
         mpi::request::scope(|scope| {
             let sreq = world.process_at_rank(dest).immediate_send(scope, send_buf);
@@ -689,9 +535,6 @@ impl CommBackend for MpiCommBackend {
     }
 
     fn sendrecv_f64_into(&self, dest: i32, send_buf: &[f64], source: i32, recv_buf: &mut [f64]) {
-        // Probe-free, allocation-free counterpart to sendrecv_f64: the caller knows
-        // the exact receive length and provides a correctly-sized buffer, so we skip
-        // the MPI_Probe round-trip and receive directly. Deadlock-free via immediate_send.
         let world = &self.world;
         mpi::request::scope(|scope| {
             let sreq = world.process_at_rank(dest).immediate_send(scope, send_buf);
@@ -709,9 +552,6 @@ impl CommBackend for MpiCommBackend {
         ops: &mut [SendRecvOp<'_>],
         overlap: &mut dyn FnMut(),
     ) {
-        // Post every Isend/Irecv, run the caller's independent local work while
-        // the swaps are in flight, then wait. `overlap` touches caller state
-        // (e.g. force arrays) disjoint from the ops' send/recv buffers.
         let world = &self.world;
         let max_reqs = ops.len() * 2;
         mpi::request::multiple_scope(max_reqs, |scope, coll| {
@@ -730,15 +570,12 @@ impl CommBackend for MpiCommBackend {
                     coll.add(sreq);
                 }
             }
-            // Swaps are in flight — do the caller's independent local work now.
             overlap();
             let mut completed = Vec::with_capacity(max_reqs);
             coll.wait_all(&mut completed);
         });
     }
 }
-
-// ── Tests ─────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
@@ -769,42 +606,20 @@ mod tests {
     }
 }
 
-// ── MPI multi-rank overlap-equivalence test ───────────────────────────────────
-//
-// Proves the real MPI backend's `sendrecv_batch_overlap_f64_into` is correct:
-//   (1) the overlapped batch of Isend/Irecv delivers results BIT-IDENTICAL to
-//       issuing the same swaps one at a time via `sendrecv_f64_into`, on the same
-//       seeded buffers, and
-//   (2) the caller's local work run in the in-flight window does not corrupt the
-//       send/recv scratch buffers.
-//
-// `cargo test` runs the test binary as a single process, so `world.size()` would
-// be 1 and no genuine inter-rank routing would be exercised. To get a real
-// multi-rank layout the coordinating run re-launches THIS test binary under
-// `mpirun -np N`, guarded by an env var so each spawned child runs the body once
-// instead of re-spawning. Requires `mpirun` on PATH; if it is absent the test
-// skips with a visible note (the `mpi_backend` build still compiles the check).
+// Re-spawns this test binary under `mpirun -np 4` (guarded by `CHILD_ENV`) to
+// exercise multi-rank `sendrecv_batch_overlap_f64_into` against serial `sendrecv_f64_into`.
 #[cfg(all(test, feature = "mpi_backend"))]
 mod mpi_overlap_tests {
     use super::*;
     use std::process::Command;
 
     const CHILD_ENV: &str = "GRASS_MPI_OVERLAP_CHILD";
-    const NRANKS: usize = 4; // >=3 so each rank's left/right neighbors are distinct
-    const NPER: usize = 17; // f64 elements per swap buffer (odd, small)
-
-    // The buffer a rank sends toward its +1 (right) neighbor …
+    const NRANKS: usize = 4;
+    const NPER: usize = 17;
     const TAG_PLUS: u64 = 1;
-    // … and the buffer it sends toward its -1 (left) neighbor.
     const TAG_MINUS: u64 = 2;
 
-    // Deterministic (rank, direction, index)-specific payload. Distinct bit
-    // patterns per element so a mis-routed or corrupted value is detectable, with
-    // a fractional part that makes bit-for-bit comparison meaningful. A pure
-    // function of its inputs => an INDEPENDENT reference, not a self-consistent
-    // echo of whatever the comm happened to move. Always finite / non-NaN.
     fn payload(rank: i32, tag: u64, i: usize) -> f64 {
-        // splitmix64-style hash of (rank, tag, i) -> a [0,1) fraction.
         let mut z = (rank as u64)
             .wrapping_mul(0x9E37_79B9_7F4A_7C15)
             .wrapping_add(tag.wrapping_mul(0xD1B5_4A32_D192_ED03))
@@ -812,7 +627,7 @@ mod mpi_overlap_tests {
         z ^= z >> 30;
         z = z.wrapping_mul(0xBF58_476D_1CE4_E5B9);
         z ^= z >> 27;
-        let frac = (z >> 11) as f64 / (1u64 << 53) as f64; // [0,1)
+        let frac = (z >> 11) as f64 / (1u64 << 53) as f64;
         (rank as f64) * 1000.0 + (tag as f64) * 10.0 + i as f64 + frac
     }
 
@@ -820,7 +635,6 @@ mod mpi_overlap_tests {
         a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
     }
 
-    // The real multi-rank check, run once per rank under mpirun.
     fn run_body() {
         let world = get_mpi_world();
         let comm = MpiCommBackend::new(world);
@@ -831,19 +645,14 @@ mod mpi_overlap_tests {
         let right = (rank + 1).rem_euclid(size);
         let left = (rank - 1).rem_euclid(size);
 
-        // Seeded send buffers, held immutable across the whole swap.
         let send_plus: Vec<f64> = (0..NPER).map(|i| payload(rank, TAG_PLUS, i)).collect();
         let send_minus: Vec<f64> = (0..NPER).map(|i| payload(rank, TAG_MINUS, i)).collect();
 
-        // ── Reference: issue the two swaps SERIALLY, one sendrecv at a time ──
-        //   Op A: send TAG_PLUS  to right, recv from left.
-        //   Op B: send TAG_MINUS to left,  recv from right.
         let mut ref_from_left = vec![0.0f64; NPER];
         let mut ref_from_right = vec![0.0f64; NPER];
         comm.sendrecv_f64_into(right, &send_plus, left, &mut ref_from_left);
         comm.sendrecv_f64_into(left, &send_minus, right, &mut ref_from_right);
 
-        // ── Overlapped batch on freshly-seeded, byte-identical buffers ──
         let send_plus2: Vec<f64> = (0..NPER).map(|i| payload(rank, TAG_PLUS, i)).collect();
         let send_minus2: Vec<f64> = (0..NPER).map(|i| payload(rank, TAG_MINUS, i)).collect();
         assert!(
@@ -854,10 +663,7 @@ mod mpi_overlap_tests {
         let mut batch_from_left = vec![0.0f64; NPER];
         let mut batch_from_right = vec![0.0f64; NPER];
 
-        // Independent local work performed WHILE the swaps are in flight. It
-        // touches only `interior`, never the ops' send/recv scratch, and records
-        // that it actually ran so we can prove the overlap fired.
-        let mut interior = vec![0.0f64; 64];
+        let mut local_work = vec![0.0f64; 64];
         let mut overlap_ran = 0u32;
         {
             let mut ops = [
@@ -876,19 +682,18 @@ mod mpi_overlap_tests {
             ];
             let mut overlap = || {
                 overlap_ran += 1;
-                for (i, s) in interior.iter_mut().enumerate() {
+                for (i, s) in local_work.iter_mut().enumerate() {
                     *s = (i as f64).mul_add(1.5, rank as f64);
                 }
             };
             comm.sendrecv_batch_overlap_f64_into(&mut ops, &mut overlap);
         }
 
-        // (2) The overlap closure ran exactly once and its result is intact.
         assert_eq!(
             overlap_ran, 1,
             "rank {rank}: overlap closure must run exactly once"
         );
-        for (i, s) in interior.iter().enumerate() {
+        for (i, s) in local_work.iter().enumerate() {
             assert_eq!(
                 s.to_bits(),
                 (i as f64).mul_add(1.5, rank as f64).to_bits(),
@@ -896,7 +701,6 @@ mod mpi_overlap_tests {
             );
         }
 
-        // (2) The send scratch buffers were NOT mutated by the in-flight window.
         assert!(
             bits_eq(&send_plus2, &send_plus),
             "rank {rank}: send_plus scratch mutated during overlap"
@@ -906,7 +710,6 @@ mod mpi_overlap_tests {
             "rank {rank}: send_minus scratch mutated during overlap"
         );
 
-        // (1) The overlapped recv buffers are BIT-IDENTICAL to the serial ones.
         assert!(
             bits_eq(&batch_from_left, &ref_from_left),
             "rank {rank}: overlap recv(from left) != serial sendrecv_f64_into reference"
@@ -916,10 +719,6 @@ mod mpi_overlap_tests {
             "rank {rank}: overlap recv(from right) != serial sendrecv_f64_into reference"
         );
 
-        // Independent analytic cross-check (guards against both paths sharing the
-        // same routing bug): the +1 buffer we received from `left` must equal what
-        // `left` sent toward its right (== us), and the -1 buffer from `right` must
-        // equal what `right` sent toward its left (== us).
         let expect_from_left: Vec<f64> = (0..NPER).map(|i| payload(left, TAG_PLUS, i)).collect();
         let expect_from_right: Vec<f64> = (0..NPER).map(|i| payload(right, TAG_MINUS, i)).collect();
         assert!(
@@ -938,20 +737,16 @@ mod mpi_overlap_tests {
                  overlap batch == serial sendrecv (bit-identical), scratch intact, overlap fired"
             );
         }
-        // Honor the finalize-after-comm-dropped contract: drop the backend's
-        // communicator handle before MPI_Finalize.
         drop(comm);
         finalize_mpi();
     }
 
     #[test]
     fn batch_overlap_matches_serial_across_ranks() {
-        // Child leg: we were re-launched under mpirun — run the real body once.
         if std::env::var_os(CHILD_ENV).is_some() {
             run_body();
             return;
         }
-        // Coordinator leg: re-launch THIS test binary under `mpirun -np N`.
         if Command::new("mpirun").arg("--version").output().is_err() {
             eprintln!(
                 "SKIP batch_overlap_matches_serial_across_ranks: `mpirun` not found on PATH \

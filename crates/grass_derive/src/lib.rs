@@ -1,48 +1,14 @@
-//! Proc-macros for the grass simulation framework.
+//! Proc-macro derives for the GRASS simulation framework.
 //!
-//! Provides **three** derives:
+//! Provides four derives:
+//! - [`ScheduleSet`] — implements `grass_scheduler::ScheduleSet` for unit-variant enums and unit structs.
+//! - [`StageEnum`] — implements `grass_scheduler::StageName` for unit-variant enums with `#[stage("...")]`.
+//! - [`Namespace`] — implements `grass_multi::Namespace` for unit structs.
+//! - [`ConfigDescription`] — implements `grass_io::DescribedConfig` for named-field structs and `grass_io::ConfigChoices` for unit-variant enums.
 //!
-//! - **`#[derive(ScheduleSet)]`** — implements `grass_scheduler::ScheduleSet`.
-//!   Works on an **enum** (each variant gets a sequential index in declaration
-//!   order) *or* on a **unit struct** (a single phase with `to_index() = 0`).
-//!   Used to define solver phases (Setup → ComputeFluxes → Integrate → …).
-//!
-//! - **`#[derive(StageEnum)]`** — implements `grass_scheduler::StageName` for
-//!   an **enum** where every variant carries a `#[stage("name")]` attribute.
-//!   Used to bind multi-stage `[[run]]` workflows in TOML to a Rust enum.
-//!
-//! - **`#[derive(Namespace)]`** — implements `grass_multi::Namespace` for a
-//!   **unit struct**, using the struct's identifier as the namespace string
-//!   (`struct Cfd;` → `Namespace::NAME == "Cfd"`). Used to tag sub-Apps in a
-//!   `grass_multi` coupling.
-//!
-//! So only `StageEnum` is enum-only; `ScheduleSet` also accepts unit structs,
-//! and `Namespace` is unit-struct-only.
-//!
-//! # Required companion derives & dependencies
-//!
-//! The generated code references trait paths in `grass_scheduler::*` and
-//! `grass_multi::*` **literally** (not re-exported), so the corresponding
-//! crate must be in your dependency graph: `grass_scheduler` for `ScheduleSet`
-//! / `StageEnum`, `grass_multi` for `Namespace`. `ConfigDescription` needs
-//! only `grass_io`; its implementation paths are re-exported there so config
-//! consumers do not need hidden `grass_app` or `toml` dependencies.
-//!
-//! `#[derive(ScheduleSet)]` does **not** add the trait's supertrait bounds for
-//! you. `ScheduleSet: Copy + Clone + Debug + 'static`, so the target type must
-//! *also* derive `Copy`, `Clone`, and `Debug` itself — e.g.
-//! `#[derive(Clone, Copy, Debug, ScheduleSet)]`. (`StageEnum` similarly needs
-//! whatever `Clone`/`PartialEq`/`Default` your `[[run]]` driver expects.)
-//!
-//! # Two invariants worth memorizing
-//!
-//! 1. **Enum declaration order = schedule index.** `ScheduleSet`'s `to_index()`
-//!    is the variant's positional index, so reordering variants silently
-//!    reorders the schedule. Treat the variant order as load-bearing.
-//! 2. **`#[stage("...")]` strings are the `[[run]]` TOML contract.** Each
-//!    `StageEnum` stage name must exactly match a stage `name` in the
-//!    `[[run]]` config that drives it; renaming one without the other breaks
-//!    the binding.
+//! Generated code references `grass_scheduler`, `grass_multi`, and `grass_io`
+//! directly; consumers must depend on the crate defining the target trait.
+//! `ScheduleSet` requires the target type to also implement `Copy + Clone + Debug + 'static`.
 
 #![warn(missing_docs)]
 
@@ -55,19 +21,10 @@ use quote::{quote, quote_spanned};
 use syn::spanned::Spanned;
 use syn::{parse_macro_input, Data, DeriveInput, Fields};
 
-// ─── #[derive(ConfigDescription)] ───────────────────────────────────────────
-
-/// Generates `grass_io::DescribedConfig` directly from a Serde config struct,
-/// or `grass_io::ConfigChoices` from an enum's declared variants.
+/// Derive `grass_io::DescribedConfig` (for named-field structs) or `grass_io::ConfigChoices` (for unit-variant enums).
 ///
-/// The derive reads the same field names, `#[serde(rename = ...)]`,
-/// `#[serde(rename_all = ...)]`, `#[serde(default)]`, and doc comments that
-/// define the TOML parser contract. Defaults are serialized from `Default` at
-/// runtime, so a changed default or added field is reflected in generated TOML
-/// without a second handwritten list. Function-valued Serde defaults are
-/// invoked directly, rather than guessed from `Default`.
-/// The described type must derive both `Deserialize` and `Serialize` (the
-/// latter lets the generated reference render TOML defaults).
+/// Structs require `#[config_description(section = "...")]`, `Default`, `Serialize`, and `Deserialize`.
+/// Honors `#[serde(rename, rename_all, default, flatten, skip, skip_deserializing)]` and field doc comments.
 #[proc_macro_derive(ConfigDescription, attributes(config_description, serde))]
 pub fn derive_config_description(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -215,10 +172,6 @@ pub fn derive_config_description(input: TokenStream) -> TokenStream {
                 if meta.path.is_ident("flatten") {
                     flattened = true;
                 }
-                // These attributes remove a member from Serde's input
-                // contract.  Do not document it as a TOML key: with
-                // `deny_unknown_fields` such a key would be rejected, and
-                // without it the key would silently have no effect.
                 if meta.path.is_ident("skip") || meta.path.is_ident("skip_deserializing") {
                     skipped_on_deserialize = true;
                 }
@@ -238,8 +191,7 @@ pub fn derive_config_description(input: TokenStream) -> TokenStream {
                 return error.to_compile_error().into();
             }
         }
-        // A flattened map accepts downstream-specific keys rather than
-        // declaring one TOML field of its own, so it has no generated sample.
+        // Flattened maps and non-deserialized fields have no single TOML input key.
         if flattened || skipped_on_deserialize {
             continue;
         }
@@ -253,8 +205,6 @@ pub fn derive_config_description(input: TokenStream) -> TokenStream {
         };
         let required = !(has_default || is_option);
         if !required {
-            // Serde optionality, rather than Rust's `Default`, decides which
-            // fields may be emitted as usable TOML values.
             optional_field_names.push(field_name.clone());
         }
         let ty = config_type_name(&field.ty);
@@ -301,10 +251,7 @@ pub fn derive_config_description(input: TokenStream) -> TokenStream {
                     .expect("default config must serialize to TOML")
                     .parse::<::grass_io::__private::toml::Table>().expect("serialized default must be a TOML table")
                     .into_iter()
-                    // A `Default` impl can construct a value for a field that
-                    // Serde nevertheless requires callers to supply. Keep
-                    // only fields whose Serde definition explicitly permits
-                    // omission.
+                    // Keep only Serde-optional fields; `Default` alone does not permit omission.
                     .filter(|(key, _)| [#(#optional_field_names),*].contains(&key.as_str()))
                     .map(|(key, value)| (key, value.to_string())).collect();
                 let mut examples: ::std::collections::BTreeMap<::std::string::String, ::std::string::String> = ::grass_io::__private::toml::to_string(&Self::default())
@@ -393,28 +340,7 @@ fn config_type_name(ty: &syn::Type) -> String {
     }
 }
 
-// ─── #[derive(StageEnum)] ─────────────────────────────────────────────────────
-
-/// Implements `grass_scheduler::StageName` for an enum whose variants carry
-/// `#[stage("name")]` attributes.
-///
-/// ```rust,ignore
-/// #[derive(Clone, PartialEq, Default, StageEnum)]
-/// enum Phase {
-///     #[default]
-///     #[stage("settle")]
-///     Settle,
-///     #[stage("compress")]
-///     Compress,
-/// }
-/// ```
-///
-/// # Panics
-///
-/// Produces a compile-time error if:
-/// - Applied to a struct or union (must be an enum)
-/// - Any variant is missing the `#[stage("...")]` attribute
-/// - Two variants share the same stage name
+/// Derive `grass_scheduler::StageName` for a unit-variant enum with unique `#[stage("...")]` attributes.
 #[proc_macro_derive(StageEnum, attributes(stage))]
 pub fn derive_stage_enum(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -526,29 +452,7 @@ pub fn derive_stage_enum(input: TokenStream) -> TokenStream {
     expanded.into()
 }
 
-// ─── #[derive(ScheduleSet)] ───────────────────────────────────────────────────
-
-/// Implements `grass_scheduler::ScheduleSet` for an enum, assigning each variant
-/// an index in declaration order (0, 1, 2, …).
-///
-/// ```rust,ignore
-/// #[derive(Clone, Copy, Debug, PartialEq, ScheduleSet)]
-/// enum CfdSchedule {
-///     Setup,           // index 0
-///     AssembleFluxes,  // index 1
-///     SolvePressure,   // index 2
-/// }
-/// ```
-///
-/// Also accepts **unit structs** (`struct Foo;`) — those become a one-variant
-/// `ScheduleSet` whose `to_index() = 0` and `name() = "Foo"`. Useful as
-/// type-level markers for distinct schedule positions when you'd otherwise
-/// write `enum Foo { Run }`.
-///
-/// # Compile error
-///
-/// Tuple structs (`struct Foo(...)`) and named structs (`struct Foo { ... }`)
-/// are rejected — they have no canonical "the variant" to pick.
+/// Derive `grass_scheduler::ScheduleSet` for a unit-variant enum (indexed in declaration order) or a unit struct (index `0`).
 #[proc_macro_derive(ScheduleSet)]
 pub fn derive_schedule_set(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -625,28 +529,7 @@ fn derive_for_unit_struct(name: &syn::Ident) -> TokenStream {
     expanded.into()
 }
 
-// ─── #[derive(Namespace)] ─────────────────────────────────────────────────────
-
-/// Implements `grass_multi::Namespace` for a unit struct, using the
-/// struct's identifier as the namespace string.
-///
-/// ```rust,ignore
-/// #[derive(Namespace)]
-/// pub struct Cfd;   // -> Namespace::NAME = "Cfd"
-/// ```
-///
-/// If you want a different namespace string than the struct name,
-/// implement `grass_multi::Namespace` by hand or use the
-/// `namespace!` macro:
-///
-/// ```rust,ignore
-/// namespace!(pub Cfd = "cfd");
-/// ```
-///
-/// # Compile error
-///
-/// Rejected for everything except unit structs (no canonical namespace
-/// for tuple/named struct fields or enum variants).
+/// Derive `grass_multi::Namespace` for a unit struct, using its identifier as `NAME`.
 #[proc_macro_derive(Namespace)]
 pub fn derive_namespace(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
