@@ -933,6 +933,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "requires host filesystem")]
     fn try_load_toml_reports_missing_file() {
         let path = std::env::temp_dir().join("grass_io_config_that_does_not_exist.toml");
         let err = try_load_toml(&path.to_string_lossy())
@@ -1004,6 +1005,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "requires host filesystem")]
     fn for_subapp_loads_from_file_path() {
         let dir = std::env::temp_dir().join("grass_io_for_subapp_file");
         std::fs::create_dir_all(&dir).unwrap();
@@ -1026,6 +1028,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "requires host filesystem")]
     fn for_subapp_inline_overrides_file_via_deep_merge() {
         let dir = std::env::temp_dir().join("grass_io_for_subapp_merge");
         std::fs::create_dir_all(&dir).unwrap();
@@ -1051,6 +1054,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "requires host filesystem")]
     fn try_add_subapp_with_config_reports_missing_referenced_file() {
         let path = std::env::temp_dir().join("grass_io_missing_subapp_config.toml");
         let mut parent = App::new();
@@ -1072,6 +1076,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "requires host filesystem")]
     fn try_add_subapp_with_config_reports_malformed_referenced_file() {
         let dir = std::env::temp_dir().join("grass_io_malformed_subapp_config");
         std::fs::create_dir_all(&dir).unwrap();

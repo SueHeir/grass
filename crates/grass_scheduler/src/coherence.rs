@@ -326,4 +326,132 @@ mod tests {
         );
         assert_eq!(reg_ref(&res, coh), MirrorState::DeviceDirty);
     }
+
+    #[test]
+    fn device_dirty_write_downloads_then_marks_host_dirty() {
+        let (res, coh, atom) = setup();
+        res[coh]
+            .borrow_mut()
+            .downcast_mut::<CoherenceRegistry>()
+            .unwrap()
+            .mark_device_dirty(TypeId::of::<FakeAtom>());
+
+        ensure_coherent(&res, coh, &[(atom, AccessKind::Write)], "writer_sys");
+        assert_eq!(res[atom].borrow().downcast_ref::<FakeAtom>().unwrap().0, 99);
+        assert_eq!(reg_ref(&res, coh), MirrorState::Coherent);
+
+        res[atom].borrow_mut().downcast_mut::<FakeAtom>().unwrap().0 += 1;
+        mark_writes(&res, coh, &[(atom, AccessKind::Write)]);
+        assert_eq!(reg_ref(&res, coh), MirrorState::HostDirty);
+        assert_eq!(
+            res[atom].borrow().downcast_ref::<FakeAtom>().unwrap().0,
+            100
+        );
+    }
+
+    #[test]
+    fn multiple_mirrors_and_reregistration_transitions() {
+        struct SecondHost(i32);
+        struct SecondBridge {
+            slot: usize,
+            val: i32,
+        }
+        impl MirrorBridge for SecondBridge {
+            fn resolve(&mut self, index: &HashMap<TypeId, usize>) {
+                self.slot = index[&TypeId::of::<SecondHost>()];
+            }
+            fn download(&self, res: &[RefCell<Box<dyn Any>>]) {
+                res[self.slot]
+                    .borrow_mut()
+                    .downcast_mut::<SecondHost>()
+                    .unwrap()
+                    .0 = self.val;
+            }
+        }
+
+        let (atom_idx, coh_idx, gpu_idx, second_idx) = (0usize, 1usize, 2usize, 3usize);
+        let mut reg = CoherenceRegistry::new();
+        reg.suppress_warnings = true;
+        reg.register(
+            TypeId::of::<FakeAtom>(),
+            Box::new(FakeBridge { atom_idx, gpu_idx }),
+        );
+        reg.register(
+            TypeId::of::<SecondHost>(),
+            Box::new(SecondBridge {
+                slot: usize::MAX,
+                val: 10,
+            }),
+        );
+        reg.mark_device_dirty(TypeId::of::<SecondHost>());
+        // Re-registering resets state to Coherent and replaces the bridge.
+        reg.register(
+            TypeId::of::<SecondHost>(),
+            Box::new(SecondBridge {
+                slot: usize::MAX,
+                val: 77,
+            }),
+        );
+        assert_eq!(
+            reg.state(TypeId::of::<SecondHost>()),
+            Some(MirrorState::Coherent)
+        );
+
+        let mut index = HashMap::new();
+        index.insert(TypeId::of::<FakeAtom>(), atom_idx);
+        index.insert(TypeId::of::<SecondHost>(), second_idx);
+        reg.resolve_indices(&index);
+        reg.mark_device_dirty(TypeId::of::<FakeAtom>());
+        reg.mark_device_dirty(TypeId::of::<SecondHost>());
+
+        let res: Vec<RefCell<Box<dyn Any>>> = vec![
+            RefCell::new(Box::new(FakeAtom(0))),
+            RefCell::new(Box::new(reg)),
+            RefCell::new(Box::new(FakeGpu(42))),
+            RefCell::new(Box::new(SecondHost(0))),
+        ];
+
+        ensure_coherent(
+            &res,
+            coh_idx,
+            &[
+                (atom_idx, AccessKind::Read),
+                (second_idx, AccessKind::Write),
+            ],
+            "multi_mirror_sys",
+        );
+        mark_writes(
+            &res,
+            coh_idx,
+            &[
+                (atom_idx, AccessKind::Read),
+                (second_idx, AccessKind::Write),
+            ],
+        );
+
+        assert_eq!(
+            res[atom_idx].borrow().downcast_ref::<FakeAtom>().unwrap().0,
+            42
+        );
+        assert_eq!(
+            res[second_idx]
+                .borrow()
+                .downcast_ref::<SecondHost>()
+                .unwrap()
+                .0,
+            77
+        );
+        let coh = res[coh_idx]
+            .borrow()
+            .downcast_ref::<CoherenceRegistry>()
+            .unwrap()
+            .state(TypeId::of::<FakeAtom>());
+        assert_eq!(coh, Some(MirrorState::Coherent));
+        let coh2 = res[coh_idx]
+            .borrow()
+            .downcast_ref::<CoherenceRegistry>()
+            .unwrap()
+            .state(TypeId::of::<SecondHost>());
+        assert_eq!(coh2, Some(MirrorState::HostDirty));
+    }
 }

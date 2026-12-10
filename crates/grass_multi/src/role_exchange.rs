@@ -1,8 +1,13 @@
 //! Correctness-first exchange of variable-sized interface shards between MPI roles.
 
-use crate::{LocalTransport, Transport, TransportError, TransportOperation};
+#[cfg(any(feature = "mpi", test))]
+use crate::LocalTransport;
+use crate::{Transport, TransportError, TransportOperation};
+#[cfg(feature = "mpi")]
 use mpi::collective::{CommunicatorCollectives, SystemOperation};
+#[cfg(feature = "mpi")]
 use mpi::topology::SimpleCommunicator;
+#[cfg(feature = "mpi")]
 use mpi::traits::{Communicator, Destination, Source};
 use std::collections::VecDeque;
 use std::fmt;
@@ -26,8 +31,10 @@ pub trait RoleExchange: Send + Sync + 'static {
     }
 }
 
+#[cfg(any(feature = "mpi", test))]
 pub(crate) struct LocalRoleExchange(LocalTransport);
 
+#[cfg(any(feature = "mpi", test))]
 impl LocalRoleExchange {
     pub(crate) fn pair() -> (Box<dyn RoleExchange>, Box<dyn RoleExchange>) {
         let (first, second) = LocalTransport::pair();
@@ -35,6 +42,7 @@ impl LocalRoleExchange {
     }
 }
 
+#[cfg(any(feature = "mpi", test))]
 impl RoleExchange for LocalRoleExchange {
     fn role_position(&self) -> (i32, i32) {
         (0, 1)
@@ -56,6 +64,7 @@ impl RoleExchange for LocalRoleExchange {
 
 /// Root-bridge implementation: gather locally, exchange between role roots,
 /// then broadcast the complete peer shard set within each role.
+#[cfg(feature = "mpi")]
 pub struct MpiRoleExchange {
     role: SimpleCommunicator,
     coupling: SimpleCommunicator,
@@ -64,10 +73,13 @@ pub struct MpiRoleExchange {
 }
 
 // SAFETY: GRASS executes MPI calls on a single thread; `RoleExchange` requires Send + Sync.
+#[cfg(feature = "mpi")]
 unsafe impl Send for MpiRoleExchange {}
 // SAFETY: See `Send` impl above.
+#[cfg(feature = "mpi")]
 unsafe impl Sync for MpiRoleExchange {}
 
+#[cfg(feature = "mpi")]
 impl MpiRoleExchange {
     /// Build from the already-split role communicator and peer role metadata.
     pub fn new(peer_root: i32, peer_size: i32) -> Self {
@@ -81,6 +93,7 @@ impl MpiRoleExchange {
     }
 }
 
+#[cfg(feature = "mpi")]
 impl RoleExchange for MpiRoleExchange {
     fn role_position(&self) -> (i32, i32) {
         (self.role.rank(), self.role.size())
@@ -134,6 +147,7 @@ impl RoleExchange for MpiRoleExchange {
     }
 }
 
+#[cfg(any(feature = "mpi", test))]
 fn encode_shards(shards: &[Vec<u8>]) -> Vec<u8> {
     let mut frame = Vec::with_capacity(8 + shards.iter().map(|s| 8 + s.len()).sum::<usize>());
     frame.extend_from_slice(&(shards.len() as u64).to_le_bytes());
@@ -144,6 +158,7 @@ fn encode_shards(shards: &[Vec<u8>]) -> Vec<u8> {
     frame
 }
 
+#[cfg(any(feature = "mpi", test))]
 fn decode_shards(frame: &[u8], expected: i32) -> Result<Vec<Vec<u8>>, RoleExchangeError> {
     let mut cursor = 0;
     let count = read_u64(frame, &mut cursor)? as usize;
@@ -171,6 +186,7 @@ fn decode_shards(frame: &[u8], expected: i32) -> Result<Vec<Vec<u8>>, RoleExchan
     Ok(shards)
 }
 
+#[cfg(any(feature = "mpi", test))]
 fn read_u64(frame: &[u8], cursor: &mut usize) -> Result<u64, RoleExchangeError> {
     let end = cursor
         .checked_add(8)
@@ -283,5 +299,141 @@ mod tests {
                 actual: 1
             }
         );
+    }
+
+    #[test]
+    fn single_peer_transport_with_remote_mirror_physics_round_trip() {
+        use crate::{Physics, RemoteMirrorPhysics, Wire};
+        use std::any::TypeId;
+
+        #[derive(Debug, Default, PartialEq, Eq)]
+        struct Msg(u64);
+        impl Wire for Msg {
+            fn pack(&self) -> Vec<u8> {
+                self.0.to_le_bytes().to_vec()
+            }
+            fn unpack(buf: &[u8]) -> Self {
+                Self(u64::from_le_bytes(buf.try_into().unwrap()))
+            }
+        }
+
+        let (ex_a, ex_b) = LocalRoleExchange::pair();
+        let t_a = SinglePeerTransport::new(ex_a);
+        let t_b = SinglePeerTransport::new(ex_b);
+
+        let handle = std::thread::spawn(move || {
+            let mut mirror_b = RemoteMirrorPhysics::new("a", Box::new(t_b));
+            mirror_b.add_send_at_setup::<Msg>();
+            mirror_b.add_recv_at_setup::<Msg>();
+            mirror_b.add_send_each_iter::<Msg>();
+            mirror_b.add_recv_each_iter::<Msg>();
+            mirror_b
+                .resource_cell(TypeId::of::<Msg>())
+                .unwrap()
+                .borrow_mut()
+                .downcast_mut::<Msg>()
+                .unwrap()
+                .0 = 77;
+            mirror_b.try_prepare().unwrap();
+            let after_setup = mirror_b
+                .resource_cell(TypeId::of::<Msg>())
+                .unwrap()
+                .borrow()
+                .downcast_ref::<Msg>()
+                .unwrap()
+                .0;
+            assert_eq!(after_setup, 11);
+            mirror_b
+                .resource_cell(TypeId::of::<Msg>())
+                .unwrap()
+                .borrow_mut()
+                .downcast_mut::<Msg>()
+                .unwrap()
+                .0 = 88;
+            mirror_b.try_step().unwrap();
+            let final_val = mirror_b
+                .resource_cell(TypeId::of::<Msg>())
+                .unwrap()
+                .borrow()
+                .downcast_ref::<Msg>()
+                .unwrap()
+                .0;
+            final_val
+        });
+
+        let mut mirror_a = RemoteMirrorPhysics::new("b", Box::new(t_a));
+        mirror_a.add_send_at_setup::<Msg>();
+        mirror_a.add_recv_at_setup::<Msg>();
+        mirror_a.add_send_each_iter::<Msg>();
+        mirror_a.add_recv_each_iter::<Msg>();
+        mirror_a
+            .resource_cell(TypeId::of::<Msg>())
+            .unwrap()
+            .borrow_mut()
+            .downcast_mut::<Msg>()
+            .unwrap()
+            .0 = 11;
+        Physics::mark_resource_written(&mirror_a, TypeId::of::<Msg>());
+        assert!(mirror_a.resource_coherence::<Msg>().unwrap().dirty);
+
+        mirror_a.try_prepare().unwrap();
+        let coh = mirror_a.resource_coherence::<Msg>().unwrap();
+        assert!(coh.fresh && !coh.dirty);
+        assert_eq!(
+            mirror_a
+                .resource_cell(TypeId::of::<Msg>())
+                .unwrap()
+                .borrow()
+                .downcast_ref::<Msg>()
+                .unwrap()
+                .0,
+            77
+        );
+
+        mirror_a
+            .resource_cell(TypeId::of::<Msg>())
+            .unwrap()
+            .borrow_mut()
+            .downcast_mut::<Msg>()
+            .unwrap()
+            .0 = 22;
+        mirror_a.try_step().unwrap();
+        assert_eq!(
+            mirror_a
+                .resource_cell(TypeId::of::<Msg>())
+                .unwrap()
+                .borrow()
+                .downcast_ref::<Msg>()
+                .unwrap()
+                .0,
+            88
+        );
+        assert_eq!(handle.join().unwrap(), 22);
+    }
+
+    #[test]
+    fn single_peer_transport_errors_on_recv_before_send_and_multi_shard() {
+        struct MultiShardExchange;
+        impl RoleExchange for MultiShardExchange {
+            fn role_position(&self) -> (i32, i32) {
+                (0, 1)
+            }
+            fn peer_size(&self) -> i32 {
+                2
+            }
+            fn exchange(&self, _local: &[u8]) -> Result<Vec<Vec<u8>>, RoleExchangeError> {
+                Ok(vec![vec![1], vec![2]])
+            }
+        }
+
+        let transport = SinglePeerTransport::new(Box::new(MultiShardExchange));
+        let err = transport.try_recv().unwrap_err();
+        assert_eq!(err.operation(), TransportOperation::Recv);
+        assert!(err.detail().contains("recv called before send"));
+
+        transport.try_send(&[9]).unwrap();
+        let err = transport.try_recv().unwrap_err();
+        assert_eq!(err.operation(), TransportOperation::Recv);
+        assert!(err.detail().contains("received 2"));
     }
 }
