@@ -1,29 +1,4 @@
-//! End-to-end `grass_io` wiring: a trivial harmonic oscillator observed
-//! through the full I/O plugin stack, driven by a multi-stage `[[run]]`.
-//!
-//! Plugins wired here, in the order their systems execute each step:
-//!   - the user solver phase `Sim::Integrate` (namespace 0),
-//!   - [`TermOutPlugin`] (namespace 100) — prints `step time x v`,
-//!   - [`DumpPlugin`] (namespace 200) — writes a frame every N steps,
-//!   - [`RunPlugin`] (namespace 1000) — walks the `[[run]]` stages and ends.
-//!
-//! [`InputPlugin`] is what reads the TOML in a real binary
-//! (`myapp config.toml`), and `--generate-config` makes it install a
-//! `GenerateConfigFlag` so `start()` prints every plugin's generated config
-//! and exits. Here we seed the same TOML programmatically with
-//! `Config::from_str` so the example is self-contained — adding `InputPlugin`
-//! afterwards is a no-op because a `Config` is already present.
-//!
-//! Run with: `cargo run --example observed_oscillator`
-//!
-//! The config below has two `[[run]]` stages (`settle`, then `production`).
-//! Each stage's extra keys are deep-merged over the global config into the
-//! `StageOverrides` resource by `set_stage_name` at the start of each stage;
-//! plugins that re-read config per stage consume them via
-//! `StageOverrides::section("...")`. (Note: `TermOutPlugin` / `DumpPlugin`
-//! read their `[term_out]` / `[dump]` sections **once at build time**, so
-//! their intervals are global — `StageOverrides` is for plugins that opt into
-//! per-stage re-reading, e.g. a solver tweaking `dt` between stages.)
+//! Harmonic oscillator wired to `grass_io` (`InputPlugin`, `TermOutPlugin`, `DumpPlugin`, `RunPlugin`).
 
 use grass_app::prelude::*;
 use grass_io::{
@@ -34,22 +9,11 @@ use grass_scheduler::{Res, ResMut};
 
 const CONFIG: &str = include_str!("config.toml");
 
-/// User solver phase (namespace 0 — runs before any grass_io plugin).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, ScheduleSet)]
 enum Sim {
     Integrate,
 }
 
-impl ScheduleSet for Sim {
-    fn to_index(&self) -> u32 {
-        0
-    }
-    fn name(&self) -> &'static str {
-        "Integrate"
-    }
-}
-
-/// 1-D unit-mass spring (k = 1), symplectic-Euler stepped.
 struct OscState {
     x: f64,
     v: f64,
@@ -58,13 +22,12 @@ struct OscState {
 
 fn integrate(mut s: ResMut<OscState>) {
     let dt = s.dt;
-    let a = -s.x; // k = 1
+    let a = -s.x;
     s.v += a * dt;
     let dv = s.v;
     s.x += dv * dt;
 }
 
-/// Push the solver state into TermOut as named columns (TermOutSchedule::Compute).
 fn report_columns(s: Res<OscState>, mut term_out: ResMut<TermOut>) {
     term_out.set("x", s.x);
     term_out.set("v", s.v);
@@ -74,9 +37,6 @@ fn main() {
     let mut app = App::new();
     let generating_config = std::env::args().any(|arg| arg == "--generate-config");
 
-    // Keep the no-argument demo self-contained.  With either a TOML path or
-    // `--generate-config`, InputPlugin owns configuration so the generated
-    // file exercises the same CLI parsing route as a real application.
     if std::env::args().len() == 1 {
         app.add_resource(Config::from_str(CONFIG));
     }
@@ -90,11 +50,9 @@ fn main() {
     app.add_update_system(integrate, Sim::Integrate);
     app.add_update_system(report_columns, TermOutSchedule::Compute);
 
-    // Observability + run-driver stack. SimClock is auto-installed by these.
     app.add_plugins(grass_io::TermOutPlugin);
-    app.add_plugins(DumpPlugin::default()); // RawFrameWriter
+    app.add_plugins(DumpPlugin::default());
 
-    // A dump-builder system: serialize current state to JSON bytes each frame.
     app.add_update_system(
         |s: Res<OscState>, mut buf: ResMut<grass_io::DumpBuffer>| {
             buf.payload = format!("{{\"x\":{},\"v\":{}}}", s.x, s.v).into_bytes();
@@ -103,8 +61,6 @@ fn main() {
     );
 
     app.add_plugins(RunPlugin);
-
-    // Self-driving lifecycle: organize -> setup -> run both stages -> cleanup.
     app.start();
     if generating_config {
         return;

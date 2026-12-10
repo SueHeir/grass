@@ -21,5 +21,5 @@ or failure to coordinate an invalid round renders that row FAIL.
 ## Run
 
 ```bash
-../../automation/bin/run-bench.sh grass:examples/routed_mpi_oracle_parity
+python3 examples/routed_mpi_oracle_parity/sweep.py
 ```

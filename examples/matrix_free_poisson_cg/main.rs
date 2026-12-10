@@ -1,27 +1,14 @@
-//! Matrix-free implicit Poisson solve hosted by `grass_scheduler`.
-//!
-//! This is a manufactured-solution check for the reusable CG/Picard scaffold in
-//! `grass_scheduler::iterative`. The Poisson stencil and MMS data stay here in
-//! the example; the core crate only sees a generic [`LinearOperator`] and a
-//! convergence predicate.
-//!
-//! Run with:   `cargo run --example matrix_free_poisson_cg`
-//! Test with:  `cargo test --example matrix_free_poisson_cg`
+//! Matrix-free 2-D Poisson CG solve with MMS convergence check.
 
 use grass_scheduler::prelude::*;
 
-/// Scheduler phases for one implicit solve.
 #[derive(Clone, Copy, Debug, ScheduleSet)]
 enum Phase {
-    /// Fill the manufactured right-hand side.
     Assemble,
-    /// Solve the matrix-free linear system.
     Solve,
-    /// Compare against the manufactured exact solution.
     Verify,
 }
 
-/// Interior-grid matrix-free operator for `-u_xx - u_yy` on `(0, 1)^2`.
 struct Poisson2d {
     n: usize,
     h: f64,
@@ -65,7 +52,6 @@ impl LinearOperator for Poisson2d {
     }
 }
 
-/// A single grid case and its solver buffers.
 struct Case {
     operator: Poisson2d,
     rhs: Vec<f64>,
@@ -90,7 +76,6 @@ impl Case {
     }
 }
 
-/// Collection resource so the scheduler can run all refinement cases.
 struct Sweep {
     cases: Vec<Case>,
     observed_order: Option<f64>,

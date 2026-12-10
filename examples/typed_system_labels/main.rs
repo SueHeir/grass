@@ -1,6 +1,4 @@
 //! Typed scheduler-label validation matrix.
-//!
-//! Run with `cargo run --example typed_system_labels`.
 
 use grass_scheduler::prelude::*;
 use std::any::TypeId;
