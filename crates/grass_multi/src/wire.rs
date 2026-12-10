@@ -1,29 +1,4 @@
-//! Minimal hand-rolled byte serialization for Phase 3 remote sub-Apps.
-//!
-//! The agnostic-coupling design wants to keep coupling crates (e.g.
-//! `dirt_cfd_fsi`) **wire-agnostic** — `SphereSet` is a plain struct with
-//! no `Serialize`/`Deserialize` derive baked in. Wire packing is opted into
-//! per type, in the binary that wires up the remote coupling. That binary
-//! `impl Wire for SphereSet { ... }` once and registers the type via
-//! `.send_each_iter::<SphereSet>()`.
-//!
-//! ## What's in 1.0
-//!
-//! - The trait itself.
-//! - Impls for primitives (`f32` / `f64` / signed + unsigned ints / `bool`)
-//!   and a few common composites (`[f64; 3]`, `Vec<f64>`, `String`).
-//! - A fallible [`Wire::try_unpack`] path for diagnostics when a peer sends
-//!   malformed or mismatched bytes.
-//!
-//! ## Future
-//!
-//! - Optional `serde` integration behind a feature flag (blanket impl over
-//!   `T: Serialize + DeserializeOwned` if enabled).
-//! - A `#[derive(Wire)]` proc macro that emits a `bincode`-style packing
-//!   for plain old data structs.
-//!
-//! Both are deliberately not in Phase 3 — keep the dependency surface zero
-//! until there's real demand.
+//! Explicit byte serialization ([`Wire`]) for resources exchanged across remote sub-Apps.
 
 use std::fmt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -98,21 +73,12 @@ fn read_u32_len<T: 'static>(buf: &[u8]) -> Result<usize, WireUnpackError> {
     Ok(u32::from_le_bytes(len_bytes) as usize)
 }
 
-/// Pack a value into bytes and recover it later. Hand-rolled per type.
-///
-/// `pack` produces an owned `Vec<u8>` so the caller can hand it to a
-/// [`Transport`](crate::Transport) without further copying. `unpack`
-/// consumes the entire slice — partial / framed parses are out of scope;
-/// the [`Transport`](crate::Transport) message boundary is the unit of work.
-///
-/// `Send + Sync + 'static` keeps `Box<dyn Wire>`-style use cases open for
-/// future work, but isn't load-bearing today.
+/// Explicit byte-level packing and unpacking for a single [`Transport`](crate::Transport) message.
 pub trait Wire: Send + Sync + 'static {
-    /// Serialise this value into a fresh byte buffer.
+    /// Serialises this value into a byte buffer.
     fn pack(&self) -> Vec<u8>;
 
-    /// Reconstruct a value from a buffer produced by [`pack`](Self::pack),
-    /// returning a diagnostic instead of panicking on malformed bytes.
+    /// Decodes a value from a [`pack`](Self::pack) buffer, returning a [`WireUnpackError`] on malformed input.
     fn try_unpack(buf: &[u8]) -> Result<Self, WireUnpackError>
     where
         Self: Sized,
@@ -128,14 +94,11 @@ pub trait Wire: Send + Sync + 'static {
         })
     }
 
-    /// Reconstruct a value from a buffer produced by [`pack`](Self::pack).
-    /// The slice MUST be exactly one packed message (no framing here).
+    /// Decodes a value from one [`pack`](Self::pack) message, panicking on malformed input.
     fn unpack(buf: &[u8]) -> Self
     where
         Self: Sized;
 }
-
-// ─── Primitive impls ────────────────────────────────────────────────────────
 
 macro_rules! impl_wire_le_bytes {
     ($($t:ty: $n:literal),*) => {

@@ -86,11 +86,7 @@ pub enum PairRun<T> {
     },
 }
 
-/// Process-level runner that turns one input document into either two local
-/// solver roles or one MPI-assigned role per process.
-///
-/// This is deliberately above `App`: topology and MPI must be resolved before
-/// GRASS knows which solver App belongs on the current process.
+/// Process-level runner that dispatches a two-role topology either locally or across MPI processes.
 pub struct CoupledPairRunner {
     source: String,
     topology: TopologyConfig,

@@ -1,30 +1,17 @@
-//! Outer-iter termination — counts loop iterations and signals
-//! [`SchedulerState::End`] once the configured target is reached.
-//!
-//! Drop [`OuterIterStopPlugin`] into the parent App with the phase
-//! variant the check should run in. Useful when sub-Apps integrate
-//! forever and don't naturally signal done — the plugin gives the parent
-//! schedule a clean stopping condition.
-//!
-//! [`OuterIter`] and [`NIters`] are public so user systems can read the
-//! current iter index (e.g. for logging) without reaching into the
-//! plugin.
+//! Fixed-iteration outer-loop termination plugin and resources.
 
 use grass_app::prelude::*;
 use grass_scheduler::prelude::*;
 
-/// Counter that increments each time [`check_done_outer_iter`] runs.
-/// The plugin slots that system into the user-supplied phase, so the
-/// counter ticks once per outer iter.
+/// Outer-iteration counter incremented by [`check_done_outer_iter`].
 #[derive(Debug, Default)]
 pub struct OuterIter(pub u32);
 
-/// Target iteration count. The check fires `SchedulerState::End` once
-/// [`OuterIter`] reaches this value.
+/// Target outer-iteration count for [`check_done_outer_iter`].
 #[derive(Debug, Clone, Copy)]
 pub struct NIters(pub u32);
 
-/// System: increment [`OuterIter`]; signal end at [`NIters`].
+/// Increments [`OuterIter`] and sets [`SchedulerState::End`] once [`NIters`] is reached.
 pub fn check_done_outer_iter(
     mut iter: ResMut<OuterIter>,
     n: Res<NIters>,
@@ -36,18 +23,7 @@ pub fn check_done_outer_iter(
     }
 }
 
-/// Plugin form: registers [`OuterIter`] / [`NIters`] resources and slots
-/// [`check_done_outer_iter`] into the user-supplied `phase`.
-///
-/// ```rust,ignore
-/// parent.add_plugins(OuterIterStopPlugin {
-///     n_iters: 200,
-///     phase: Stage::Check,
-/// });
-/// ```
-///
-/// `phase` is generic so callers can target any
-/// [`ScheduleSet`](grass_scheduler::ScheduleSet) variant they like.
+/// Registers [`OuterIter`], [`NIters`], and [`check_done_outer_iter`] in `phase`.
 pub struct OuterIterStopPlugin<P: ScheduleSet + Copy + Send + Sync + 'static> {
     /// Number of outer iterations to run before requesting a stop.
     pub n_iters: u32,

@@ -1,49 +1,4 @@
-//! Typed cross-namespace borrow handles — [`MultiRes`] / [`MultiResMut`].
-//!
-//! These are the type-checked counterparts to the runtime-string
-//! [`Multi`](crate::Multi) accessor. Use them as system parameters when
-//! the namespace is known at compile time:
-//!
-//! ```rust,ignore
-//! use grass_multi::{Namespace, MultiRes, MultiResMut};
-//!
-//! #[derive(Namespace)] pub struct A;
-//! #[derive(Namespace)] pub struct B;
-//!
-//! fn exchange_positions(
-//!     a_state: MultiRes<OscState, A>,
-//!     b_state: MultiRes<OscState, B>,
-//!     mut a_other: MultiResMut<OtherX, A>,
-//!     mut b_other: MultiResMut<OtherX, B>,
-//! ) {
-//!     a_other.0 = b_state.x;
-//!     b_other.0 = a_state.x;
-//! }
-//! ```
-//!
-//! The signature is the contract: which sub-App is read, which is
-//! written, what types cross. Typo a namespace marker → compile error.
-//!
-//! ## How they work
-//!
-//! Each `MultiRes*` resolves a non-owning participant handle from the shared
-//! [`MultiContext`](crate::MultiContext), then holds both the participant guard
-//! and the `Ref` / `RefMut` on the specific resource cell for `T`. The context
-//! is installed only on the parent App: cross-solver access belongs in explicit
-//! parent coupling phases between child resume/tick operations.
-//!
-//! Because both must coexist in one struct (self-referential), the
-//! constructor uses one `unsafe` lifetime extension. The retained `Rc`
-//! participant owns the physics object, while its `Ref` guard prevents that
-//! participant from being stepped or destroyed until the resource borrow ends.
-//!
-//! ## When to use which Multi
-//!
-//! - **`Multi` / `MultiRef` / `MultiMut`** (string-keyed): namespace is
-//!   runtime data — config-driven, debug taps, per-instance bindings.
-//! - **`MultiRes<T, NS>` / `MultiResMut<T, NS>`** (typed): namespace is fixed at
-//!   the system's site of definition. Use these in parent coupling systems
-//!   between known sub-Apps, never inside a child scheduler.
+//! Compile-time-checked cross-namespace borrow parameters ([`MultiRes`] and [`MultiResMut`]).
 
 use crate::multi::{MultiContext, Namespace, Participant};
 use crate::Physics;
@@ -53,8 +8,6 @@ use std::cell::{Ref, RefCell, RefMut};
 use std::marker::PhantomData;
 use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
-
-// ─── MultiRes ──────────────────────────────────────────────────────────────────
 
 /// Read-only borrow of resource `T` from sub-App `NS`.
 // Drop order invariant: `inner` borrows from `_physics`, which borrows from `_participant`.
@@ -125,8 +78,6 @@ impl<'res, T: 'static, NS: Namespace> SystemParam for MultiRes<'res, T, NS> {
         Some((TypeId::of::<MultiContext>(), "grass_multi::MultiContext"))
     }
 }
-
-// ─── MultiResMut ──────────────────────────────────────────────────────────────────
 
 /// Mutable borrow of resource `T` from sub-App `NS`.
 // Drop order invariant: `inner` borrows from `_physics`, which borrows from `_participant`.
