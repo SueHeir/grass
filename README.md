@@ -147,21 +147,18 @@ See [`examples/oscillator_mpmd`](examples/oscillator_mpmd/README.md) and [`examp
 
 ## Formally Verified Core
 
-Unit tests can check 4 ranks, a couple of nested coupling seams, and a handful of test graphs—but they can't exhaustively rule out subtle deadlocks, tag wraparound bugs, or skipped phases at scale. To back up the architecture, GRASS pairs **170 machine-checked Lean 4 theorems** (zero `sorry`, standard Lean axioms only) with **Miri** memory-safety checks on the Rust implementation:
+Unit tests can check 4 ranks, a couple of nested coupling seams, and a handful of test graphs—but they can't exhaustively rule out subtle deadlocks, tag wraparound bugs, or skipped phases at scale. What actually matters for a simulation framework comes down to two questions:
 
-- **Unbounded protocol guarantees (Lean 4).** The proofs in [`proof/`](proof/README.md) hold for *any* graph size `n`, *any* rank count `P ≥ 1`, *arbitrary* schedule nesting depth, *unbounded* host/device traces, and *all* tag wraparound rounds `r → ∞`.
-- **Actual Rust memory safety (Miri).** Unlike Lean, Miri executes the real Rust code under both Stacked Borrows and Tree Borrows—checking `Res`/`ResMut`/`Local<T>`, `MultiRes`/`MultiResMut` aliasing and drop order, panic unwinding, and `CoherenceRegistry` transitions with zero UB.
-- **Executable specs in CI.** Both [`lean.yml`](.github/workflows/lean.yml) and [`miri.yml`](.github/workflows/miri.yml) run in CI alongside live multi-rank OpenMPI integration tests ([`ci.yml`](.github/workflows/ci.yml)).
+1. **Can you express real numerical patterns natively**—explicit stepping, implicit Picard/Aitken outer loops, adaptive-`dt` rollback, Strang splitting, `m:n` multi-rate subcycling, and `K`-way multiphysics—without solvers knowing about each other? **Proved** constructively for those four coupling families and structured single-solver integrators.
+2. **Does the runtime preserve your math without breaking** across arbitrary graph sizes, rank counts `P ≥ 1`, nesting depths, and tag wraparound rounds? **Proved unboundedly** in Lean 4 (**170 theorems**, zero `sorry`, standard Lean axioms only):
 
-| Lean 4 Module | Rust Anchor | What It Proves |
-|---|---|---|
-| [`TopoSort.lean`](proof/GrassProof/TopoSort.lean) | `grass_scheduler/src/param/mod.rs` | Kahn FIFO topological sort soundness, permutation, cycle-detection iff, deterministic registration-order tie-breaking |
-| [`Schedule.lean`](proof/GrassProof/Schedule.lean) | `grass_scheduler/src/{schedule,manager}/mod.rs` | Exported-seam resumption equivalence across arbitrary nesting (no skipped/duplicate phases, latched branches, preserved loop counters), cursor progress, loop termination, and faithful embedding of structured integrators (sequences, conditionals, bounded/rollback loops) |
-| [`Coherence.lean`](proof/GrassProof/Coherence.lean) | `grass_scheduler/src/coherence.rs` | 3-state host/device coherence safety over unbounded traces, dirty-flag exactness, skipped-conditional & self-managed invariance |
-| [`RoutedExchange.lean`](proof/GrassProof/RoutedExchange.lean) | `grass_multi/src/routed_exchange.rs` | NBX deadlock freedom & termination, wraparound tag non-aliasing (`round % M`, `M ≥ 2`), root-bridge oracle equivalence, and lockstep failure agreement |
-| [`Placement.lean`](proof/GrassProof/Placement.lean) | `grass_multi/src/{multi,runner,port}.rs` | `Local SubApps ≡ Split P-rank MPI` trajectory equivalence and constructive embeddings of Lie–Trotter (`K` solvers), Strang splitting, `m:n` multi-rate subcycling, and Picard/Aitken Δ² outer iteration with rollback |
+- **Order & cycles ([`TopoSort.lean`](proof/GrassProof/TopoSort.lean)):** Kahn's sort always produces a valid dependency order, detects every cycle, and breaks ties deterministically.
+- **Seam resumption ([`Schedule.lean`](proof/GrassProof/Schedule.lean)):** Pausing and resuming an arbitrarily nested tree of `Sequence`/`Branch`/`Loop`/`Rollback` at coupling seams never skips a phase, double-runs a phase, un-latches a branch, or corrupts a loop counter.
+- **Host–device coherence ([`Coherence.lean`](proof/GrassProof/Coherence.lean)):** No host system or condition ever reads stale `DeviceDirty` data, skipped `run_if` systems never trigger downloads, and self-managed GPU kernels stay hands-off.
+- **MPI routing ([`RoutedExchange.lean`](proof/GrassProof/RoutedExchange.lean)):** NBX sparse exchange never deadlocks, modulo tags never collide across wraparound, delivery order matches the root-bridge oracle, and a single-rank error fails every rank in lockstep.
+- **Local ≡ MPI ([`Placement.lean`](proof/GrassProof/Placement.lean)):** Running coupled solvers locally in one process vs split across `P` MPI ranks produces the exact same trajectory.
 
-**Verify it yourself:**
+To verify the Rust code itself alongside the proofs, **Miri** executes the non-MPI workspace crates under both Stacked Borrows and Tree Borrows with zero UB ([`miri.yml`](.github/workflows/miri.yml)), paired with live multi-rank OpenMPI integration tests ([`ci.yml`](.github/workflows/ci.yml)) and Lean 4 checks in CI ([`lean.yml`](.github/workflows/lean.yml)). See [`proof/README.md`](proof/README.md) for the full module index and Rust anchors.
 
 ```console
 cd proof && lake build
