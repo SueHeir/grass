@@ -1,104 +1,33 @@
-//! Composable schedule fragments for hierarchical run-loop control.
-//!
-//! `chain_namespaces!` flattens — fine for linear schedules, lossy for
-//! schedules with iteration. This module adds [`Schedule`] / [`ScheduleNode`]
-//! as a tree primitive: phases composed by `Sequence`, with `Loop` nodes
-//! that re-execute their body until a condition flips.
-//!
-//! The tree lowers at [`Scheduler::set_schedule`](crate::Scheduler::set_schedule)
-//! time to namespace assignments + a dispatch tree the run loop walks each
-//! iter. Lowering is additive: schedulers that never call `set_schedule`
-//! keep today's flat `(namespace, index)` ordering behaviour.
-//!
-//! ## Builder
-//!
-//! ```rust,ignore
-//! use grass_scheduler::{OnMax, Schedule};
-//!
-//! let s = Schedule::builder()
-//!     .then::<CouplingPre>()
-//!     .loop_until(check_implicit_converged, 20, OnMax::Panic, |body| {
-//!         body.then::<DemTick>()
-//!             .then::<CfdTick>()
-//!             .then::<ResidualUpdate>()
-//!     })
-//!     .then::<CouplingPost>()
-//!     .build();
-//!
-//! parent.set_schedule(s);
-//! ```
-//!
-//! ## Node types
-//!
-//! All four node kinds are implemented and tested (see the `schedule_*`
-//! tests in `lib.rs`):
-//!
-//! - `ScheduleNode::Phase` — run all systems registered under one
-//!   `ScheduleSet` enum type. Namespace index is assigned during lowering by
-//!   tree-walk position. Use [`ScheduleBuilder::then_variant`] to dispatch a
-//!   single variant of the enum instead of the whole batch.
-//! - `ScheduleNode::Sequence` — run children in order.
-//! - `ScheduleNode::Loop` — re-execute body **until** the `until` condition
-//!   returns `true`, or `max_iters` is reached. The condition is checked
-//!   *after* each iteration, so the body always runs at least once. On
-//!   hitting max without convergence:
-//!   - [`OnMax::AcceptUnconverged`] — continue past the loop
-//!   - [`OnMax::Panic`] — abort with diagnostic
-//!   - [`OnMax::Rollback`] — run a user-supplied rollback fragment once, then
-//!     continue (build with [`ScheduleBuilder::loop_with_rollback`])
-//! - `ScheduleNode::Branch` — first-match-wins state-conditional dispatch;
-//!   build with [`ScheduleBuilder::branch`].
-//!
-//! Contrast with [`SystemGroup::loop_while`](crate::SystemGroup::loop_while),
-//! which repeats **while** its condition is `true` (the logical inverse of
-//! `Loop`'s `loop_until`). Both check the condition after each iteration.
+//! Hierarchical schedule tree for sequences, convergence loops, branches, and exported seams.
 
 use crate::{Condition, IntoCondition, ScheduleSet};
 use std::any::TypeId;
 
-/// A stable, typed identifier for an exported scheduler yield point.
+/// Stable identifier for an exported scheduler yield point.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ScheduleSeam {
     pub(crate) id: &'static str,
 }
 
 impl ScheduleSeam {
-    /// Creates a seam with an explicit ID stable across processes and builds.
+    /// Creates a seam with a stable identifier.
     pub const fn new(id: &'static str) -> Self {
         Self { id }
     }
 
-    /// Stable seam ID.
+    /// Returns the seam identifier.
     pub const fn id(self) -> &'static str {
         self.id
     }
 }
 
-/// What to do when a [`ScheduleNode::Loop`] hits its `max_iters` without the
-/// `until` condition flipping to `true`.
-///
-/// Not `Copy`/`Clone` because `Rollback` carries an owned [`ScheduleNode`]
-/// containing `Box<dyn Condition>`. Match on `&OnMax` (or `&mut OnMax`) when
-/// you need to inspect it after pattern binding.
+/// Policy when a [`ScheduleNode::Loop`] reaches `max_iters` without `until` returning `true`.
 pub enum OnMax {
-    /// Move past the loop and continue the rest of the schedule. Use when
-    /// "best effort" iteration is acceptable (e.g. fixed-point that usually
-    /// converges; the rare miss is logged but doesn't abort).
+    /// Continue past the loop without error.
     AcceptUnconverged,
-    /// Abort with a diagnostic. Use during development / strict simulations
-    /// where non-convergence is a bug, not a budget miss.
+    /// Panic with a convergence diagnostic.
     Panic,
-    /// Run a user-supplied rollback fragment exactly once, then continue
-    /// past the loop. Pair with `Snapshot<T>` save/restore systems to
-    /// undo a tentative step; pair with a "halve dt" system to react to
-    /// the convergence failure. Use the [`ScheduleBuilder::loop_with_rollback`]
-    /// builder method to construct a Loop with this behaviour.
-    ///
-    /// "Retry with a smaller dt" is naturally expressed as a Loop-of-Loops:
-    /// outer `loop_until` checks for outer-convergence, inner
-    /// `loop_with_rollback` halves dt + restores on max. The inner's
-    /// rollback runs once per outer try; after enough outer tries, the
-    /// outer's max iters fires.
+    /// Run a rollback subtree once, then continue past the loop.
     Rollback(Box<ScheduleNode>),
 }
 
@@ -112,51 +41,38 @@ impl std::fmt::Debug for OnMax {
     }
 }
 
-/// Tree node in a [`Schedule`]. Constructed via [`ScheduleBuilder`]; usually
-/// not built directly.
+/// Execution node in a [`Schedule`] tree.
 pub enum ScheduleNode {
-    /// Run systems registered under a `ScheduleSet` type. If `variant` is
-    /// `None`, dispatches every system whose `schedule_type_id` matches —
-    /// the whole-enum batch. If `Some(i)`, dispatches **only** systems
-    /// registered under the variant whose `to_index() == i`.
-    ///
-    /// `namespace` is assigned during lowering (tree-walk order).
+    /// Dispatches systems registered under a [`ScheduleSet`] type (or one variant thereof).
     Phase {
-        /// Human-readable type name for diagnostics + dot output.
+        /// Type name of the [`ScheduleSet`] for diagnostics.
         type_name: &'static str,
-        /// Identifies which `ScheduleSet` enum's systems this node dispatches.
+        /// [`TypeId`] of the [`ScheduleSet`] enum.
         type_id: TypeId,
-        /// `None` = whole-enum dispatch (every variant); `Some(i)` =
-        /// dispatch only the variant with `to_index() == i`.
+        /// `None` for whole-enum dispatch, or `Some(index)` for a single variant.
         variant: Option<u32>,
-        /// Namespace index assigned at lowering. `0` until lowered.
+        /// Namespace assigned during [`Scheduler::set_schedule`](crate::Scheduler::set_schedule) (`0` until installed).
         namespace: u32,
     },
-    /// Run children in order.
+    /// Runs child nodes in order.
     Sequence(Vec<ScheduleNode>),
-    /// Re-execute `body` until `until` returns `true` or `max_iters` is hit.
+    /// Repeats `body` until `until` returns `true` (checked after each iteration) or `max_iters` is reached.
     Loop {
-        /// Sub-tree re-executed each iteration.
+        /// Loop body subtree.
         body: Box<ScheduleNode>,
-        /// The loop stops as soon as this condition returns `true`.
+        /// Termination predicate evaluated after each iteration.
         until: Box<dyn Condition + 'static>,
-        /// Hard cap on iterations, applied even if `until` never fires.
+        /// Maximum number of iterations before applying `on_max`.
         max_iters: usize,
-        /// Action taken when `max_iters` is reached without `until` firing.
+        /// Action taken when `max_iters` is reached without convergence.
         on_max: OnMax,
     },
-    /// First-match-wins state-conditional dispatch. Each arm pairs a
-    /// `Condition` with a sub-tree; the schedule evaluates conditions in
-    /// declaration order and runs the first matching arm's body. If no arm
-    /// matches, the branch is a no-op.
+    /// Evaluates arms in order and runs the first whose condition returns `true` (no-op if none match).
     Branch {
-        /// Ordered `(condition, sub-tree)` arms; the first arm whose condition
-        /// matches runs, and the rest are skipped.
+        /// Ordered `(condition, subtree)` arms.
         arms: Vec<(Box<dyn Condition + 'static>, ScheduleNode)>,
     },
-    /// An opt-in boundary at which an external orchestrator may regain
-    /// control. Seams may appear at any depth, including loop bodies,
-    /// selected branch arms, and rollback fragments.
+    /// Yield boundary where [`Scheduler::resume`](crate::Scheduler::resume) pauses and returns control.
     ExportedSeam(ScheduleSeam),
 }
 
@@ -198,25 +114,23 @@ impl std::fmt::Debug for ScheduleNode {
     }
 }
 
-/// Top-level holder. Set on a `Scheduler` via
-/// [`Scheduler::set_schedule`](crate::Scheduler::set_schedule); walked each
-/// iter by `run_with_schedule`.
+/// Hierarchical execution schedule installed via [`Scheduler::set_schedule`](crate::Scheduler::set_schedule).
 pub struct Schedule {
     pub(crate) root: ScheduleNode,
 }
 
 impl Schedule {
-    /// Start a new builder.
+    /// Starts a new [`ScheduleBuilder`].
     pub fn builder() -> ScheduleBuilder {
         ScheduleBuilder::new()
     }
 
-    /// Direct constructor for tests / advanced use.
+    /// Wraps a root [`ScheduleNode`] directly.
     pub fn from_node(root: ScheduleNode) -> Self {
         Self { root }
     }
 
-    /// Borrow the root node — useful for diagnostics / dot output.
+    /// Returns a reference to the root [`ScheduleNode`].
     pub fn root(&self) -> &ScheduleNode {
         &self.root
     }
@@ -230,15 +144,7 @@ impl std::fmt::Debug for Schedule {
     }
 }
 
-// ─── Builder ────────────────────────────────────────────────────────────────
-
 /// Fluent builder for [`Schedule`].
-///
-/// Each `.then::<P>()` appends a `ScheduleNode::Phase` for phase enum `P`.
-/// `.loop_until(...)` appends a `ScheduleNode::Loop` whose body is built by
-/// the provided closure (which receives a fresh inner builder). `.build()`
-/// finalises into a `Schedule`; if exactly one node was appended it becomes
-/// the root directly, otherwise the nodes are wrapped in `Sequence`.
 pub struct ScheduleBuilder {
     nodes: Vec<ScheduleNode>,
 }
@@ -250,45 +156,29 @@ impl Default for ScheduleBuilder {
 }
 
 impl ScheduleBuilder {
-    /// Creates an empty builder. Append nodes with the fluent methods below,
-    /// then call [`build`](Self::build) to finalise into a [`Schedule`].
+    /// Creates an empty builder.
     pub fn new() -> Self {
         Self { nodes: Vec::new() }
     }
 
-    /// Append a phase: every system registered under `P` runs at this point,
-    /// in `to_index` order. Whole-enum dispatch.
+    /// Appends a whole-enum phase dispatching all systems registered under `P`.
     ///
-    /// # Panics
-    ///
-    /// Not here — but mixing whole-enum `.then::<P>()` with per-variant
-    /// `.then_variant(P::V)` for the **same** `P` in one tree makes
-    /// [`Scheduler::set_schedule`](crate::Scheduler::set_schedule) panic at
-    /// install time (a single system would match both, so the namespace
-    /// assignment is ambiguous). Pick one form per enum type.
+    /// Mixing `then::<P>()` and `then_variant(P::V)` for the same `P` panics in
+    /// [`Scheduler::set_schedule`](crate::Scheduler::set_schedule).
     pub fn then<P: ScheduleSet + 'static>(mut self) -> Self {
         self.nodes.push(ScheduleNode::Phase {
             type_name: std::any::type_name::<P>(),
             type_id: TypeId::of::<P>(),
             variant: None,
-            namespace: 0, // assigned at lowering
+            namespace: 0,
         });
         self
     }
 
-    /// Append a phase that dispatches **only** the systems registered
-    /// under one specific variant of `P`. Use to place separate variants
-    /// of the same `ScheduleSet` enum at different positions in the tree
-    /// (e.g. `Stage::Save` before a `Loop`, `Stage::Check` after).
+    /// Appends a phase dispatching only systems registered under the specific variant `value`.
     ///
-    /// # Panics
-    ///
-    /// Mixing whole-enum (`then::<P>()`) and per-variant (`then_variant`)
-    /// dispatch for the **same `P`** in one tree makes
-    /// [`Scheduler::set_schedule`](crate::Scheduler::set_schedule) panic at
-    /// install time — the lowering can't assign a unique namespace to systems
-    /// that would match both forms. (The panic fires from `set_schedule`, not
-    /// from this builder method.)
+    /// Mixing `then::<P>()` and `then_variant(P::V)` for the same `P` panics in
+    /// [`Scheduler::set_schedule`](crate::Scheduler::set_schedule).
     pub fn then_variant<P: ScheduleSet + 'static>(mut self, value: P) -> Self {
         self.nodes.push(ScheduleNode::Phase {
             type_name: std::any::type_name::<P>(),
@@ -299,20 +189,14 @@ impl ScheduleBuilder {
         self
     }
 
-    /// Append an externally visible yield boundary. IDs are explicit stable
-    /// protocol names (for example `"cfd.output"`) and must be unique.
+    /// Appends an exported yield seam with a unique, non-empty `id`.
     pub fn export_seam(mut self, id: &'static str) -> Self {
         self.nodes
             .push(ScheduleNode::ExportedSeam(ScheduleSeam::new(id)));
         self
     }
 
-    /// Append a `Loop` whose body is built by `body_fn`. The closure receives
-    /// a fresh inner builder; whatever it returns becomes the loop body.
-    ///
-    /// `until` is any function/closure that returns `bool` and uses the
-    /// scheduler's [`SystemParam`](crate::SystemParam) machinery — the same
-    /// thing `.run_if(...)` accepts.
+    /// Appends a loop that repeats `body_fn` until `until` returns `true` or `max_iters` is reached.
     pub fn loop_until<I, C: IntoCondition<I>>(
         mut self,
         until: C,
@@ -334,16 +218,7 @@ impl ScheduleBuilder {
         self
     }
 
-    /// Append a `Loop` with a [`OnMax::Rollback`] sub-tree. The `body_fn`
-    /// builds the loop body (run up to `max_iters` times); `rollback_fn`
-    /// builds the rollback fragment that runs exactly once when the loop
-    /// hits `max_iters` without the `until` condition flipping. After the
-    /// rollback runs, the schedule continues past the loop normally.
-    ///
-    /// Pair the rollback fragment with `Snapshot<T>` restore systems and a
-    /// "halve dt" / "set rejected flag" system to undo a tentative step
-    /// gracefully. For "retry with smaller dt" semantics, wrap this loop in
-    /// an outer `loop_until` that gates on a "made progress" condition.
+    /// Appends a loop with an [`OnMax::Rollback`] subtree executed once if `max_iters` is reached without convergence.
     pub fn loop_with_rollback<I, C: IntoCondition<I>>(
         mut self,
         until: C,
@@ -365,21 +240,13 @@ impl ScheduleBuilder {
         self
     }
 
-    /// Append a `Branch` — first-match-wins state-conditional dispatch.
-    /// The closure receives a fresh `BranchBuilder`; each `.arm(cond, body)`
-    /// call adds one (condition, body) pair. At run time the schedule
-    /// evaluates conditions in declaration order and runs the first that
-    /// returns `true`; if none match, the branch is a no-op.
+    /// Appends a first-match-wins conditional branch built by `builder_fn`.
     pub fn branch(mut self, builder_fn: impl FnOnce(BranchBuilder) -> BranchBuilder) -> Self {
         let bb = builder_fn(BranchBuilder::new());
         self.nodes.push(ScheduleNode::Branch { arms: bb.arms });
         self
     }
 
-    /// Convert the builder's accumulated nodes into a single node:
-    /// - 0 nodes → empty `Sequence(vec![])`
-    /// - 1 node  → that node directly
-    /// - N nodes → `Sequence(nodes)`
     fn into_node(self) -> ScheduleNode {
         match self.nodes.len() {
             0 => ScheduleNode::Sequence(Vec::new()),
@@ -388,7 +255,7 @@ impl ScheduleBuilder {
         }
     }
 
-    /// Finalise into a [`Schedule`].
+    /// Finalizes the builder into a [`Schedule`].
     pub fn build(self) -> Schedule {
         Schedule {
             root: self.into_node(),
@@ -396,15 +263,7 @@ impl ScheduleBuilder {
     }
 }
 
-// ─── BranchBuilder ──────────────────────────────────────────────────────────
-
-/// Fluent builder for [`ScheduleNode::Branch`]'s arm list. Returned by
-/// [`ScheduleBuilder::branch`].
-///
-/// Each `.arm(cond, body_fn)` call appends one `(condition, body)` pair.
-/// At run time, conditions are evaluated in declaration order — first match
-/// wins, so place specific arms before catch-alls (a `|| true` closure works
-/// as a default arm).
+/// Fluent builder for [`ScheduleNode::Branch`] arms.
 pub struct BranchBuilder {
     arms: Vec<(Box<dyn Condition + 'static>, ScheduleNode)>,
 }
@@ -416,15 +275,12 @@ impl Default for BranchBuilder {
 }
 
 impl BranchBuilder {
-    /// Creates an empty branch. Add condition arms with [`arm`](Self::arm);
-    /// the first arm whose condition is `true` at runtime executes.
+    /// Creates an empty branch builder.
     pub fn new() -> Self {
         Self { arms: Vec::new() }
     }
 
-    /// Append an arm. `cond` is any function/closure that returns `bool`
-    /// (same shape `.run_if` accepts). `body_fn` builds the arm's body via
-    /// a fresh inner schedule builder.
+    /// Appends a `(cond, body)` arm; evaluated in declaration order with first-match-wins semantics.
     pub fn arm<I, C: IntoCondition<I>>(
         mut self,
         cond: C,
@@ -438,8 +294,6 @@ impl BranchBuilder {
         self
     }
 }
-
-// ─── Internal helpers used by Scheduler ─────────────────────────────────────
 
 pub(crate) fn assign_namespaces(
     node: &mut ScheduleNode,
@@ -479,7 +333,6 @@ pub(crate) fn assign_namespaces(
     }
 }
 
-/// Whether a tree contains any externally exported boundary.
 pub(crate) fn contains_exported_seam(node: &ScheduleNode) -> bool {
     match node {
         ScheduleNode::ExportedSeam(_) => true,
@@ -493,19 +346,12 @@ pub(crate) fn contains_exported_seam(node: &ScheduleNode) -> bool {
     }
 }
 
-/// One assignment from the schedule tree: the namespace + (optional) variant
-/// filter that `set_schedule` will impose on every matching system.
 pub(crate) struct PhaseAssignment {
     pub type_id: TypeId,
-    /// `None` = whole-enum dispatch; `Some(i)` = only variant whose
-    /// `to_index() == i`.
     pub variant: Option<u32>,
     pub namespace: u32,
 }
 
-/// Walk the tree collecting one [`PhaseAssignment`] per Phase node.
-/// Used by `Scheduler::set_schedule` to retroactively rewrite the
-/// namespace fields on already-registered systems.
 pub(crate) fn collect_phase_assignments(node: &ScheduleNode, out: &mut Vec<PhaseAssignment>) {
     match node {
         ScheduleNode::Phase {

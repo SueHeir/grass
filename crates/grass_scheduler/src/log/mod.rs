@@ -1,7 +1,51 @@
-//! Schedule text and DOT output helpers.
+//! Schedule text and Graphviz DOT output helpers.
 
-use crate::{Scheduler, StoredSystemEntry, SystemGroupInfo};
+use crate::{Scheduler, StoredPhase, StoredSystemEntry, SystemGroupInfo};
 use std::collections::HashMap;
+
+struct PhaseGroup<'a> {
+    sort_key: (u32, u32),
+    name: &'a str,
+    entries: Vec<(usize, &'a StoredSystemEntry)>,
+}
+
+fn sanitize_dot_id(raw: &str) -> String {
+    raw.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn group_by_phase<'a>(
+    systems: &'a [(StoredSystemEntry, StoredPhase)],
+    mut include: impl FnMut(&StoredSystemEntry) -> bool,
+) -> Vec<PhaseGroup<'a>> {
+    let mut groups: Vec<PhaseGroup<'a>> = Vec::new();
+    for (i, (entry, phase)) in systems.iter().enumerate() {
+        if !include(entry) {
+            continue;
+        }
+        let sort_key = phase.sort_key();
+        let name = phase.phase_name();
+        if let Some(last) = groups.last_mut() {
+            if last.sort_key == sort_key && last.name == name {
+                last.entries.push((i, entry));
+                continue;
+            }
+        }
+        groups.push(PhaseGroup {
+            sort_key,
+            name,
+            entries: vec![(i, entry)],
+        });
+    }
+    groups
+}
 
 impl Scheduler {
     fn short_name(full: &str) -> String {
@@ -14,21 +58,16 @@ impl Scheduler {
     }
 
     fn condition_short_name(full: &str) -> String {
-        // in_state closure: "grass_scheduler::in_state::{{closure}}" → "in_state(..)"
         if full.contains("in_state") && full.contains("{{closure}}") {
             return "in_state(..)".to_string();
         }
-        // first_stage_only closure: "grass_scheduler::first_stage_only::{{closure}}" → "first_stage_only()"
         if full.contains("first_stage_only") && full.contains("{{closure}}") {
             return "first_stage_only()".to_string();
         }
-        // in_stage closure
         if full.contains("in_stage") && full.contains("{{closure}}") {
             return "in_stage(..)".to_string();
         }
-        // Generic closure fallback
         if full.contains("{{closure}}") {
-            // Try to extract the function name before ::{{closure}}
             if let Some(pos) = full.rfind("::{{closure}}") {
                 let prefix = &full[..pos];
                 if let Some(last_sep) = prefix.rfind("::") {
@@ -40,7 +79,7 @@ impl Scheduler {
         Self::short_name(full)
     }
 
-    /// Prints the full schedule to stdout, grouped by `ScheduleSetupSet` and [`crate::ScheduleSet`].
+    /// Prints the organized setup and update schedules to stdout, grouped by phase.
     pub fn print_schedule(&self) {
         println!("\n═══ Setup Systems ═══");
         let mut last_key: Option<(u32, u32)> = None;
@@ -94,7 +133,6 @@ impl Scheduler {
         println!();
     }
 
-    /// Returns the stage index a condition belongs to, or `None` (= show in all stages).
     fn condition_stage_index(&self, cond_name: &str) -> Option<usize> {
         Self::condition_stage_index_static(cond_name, &self.stage_names)
     }
@@ -103,9 +141,9 @@ impl Scheduler {
         if stage_names.is_empty() {
             return None;
         }
-        // "in_state(Insert)" → match variant name to stage name (case-insensitive)
         if let Some(variant) = cond_name
             .strip_prefix("in_state(")
+            .or_else(|| cond_name.strip_prefix("on_enter_state("))
             .and_then(|s| s.strip_suffix(')'))
         {
             let variant_lower = variant.to_lowercase();
@@ -113,73 +151,68 @@ impl Scheduler {
                 .iter()
                 .position(|s| s.to_lowercase() == variant_lower);
         }
-        // "in_stage(relax)" → exact match
         if let Some(name) = cond_name
             .strip_prefix("in_stage(")
+            .or_else(|| cond_name.strip_prefix("on_enter_stage("))
             .and_then(|s| s.strip_suffix(')'))
         {
             return stage_names.iter().position(|s| s == name);
         }
-        // "first_stage_only()" → first stage
         if cond_name == "first_stage_only()" {
             return Some(0);
         }
         None
     }
 
-    /// Returns true if an update system should appear in the given stage.
     fn system_visible_in_stage(&self, entry: &StoredSystemEntry, stage_idx: usize) -> bool {
         match &entry.condition_name {
-            None => true, // unconditional → visible in all stages
-            Some(cond) => {
-                match self.condition_stage_index(cond) {
-                    Some(idx) => idx == stage_idx, // stage-specific → only in matching stage
-                    None => true,                  // unknown condition → show in all stages
-                }
-            }
+            None => true,
+            Some(cond) => match self.condition_stage_index(cond) {
+                Some(idx) => idx == stage_idx,
+                None => true,
+            },
         }
     }
 
-    /// Returns true if a setup system should appear in the given stage.
-    /// Setup runs every stage, so unconditional setup systems are visible in all stages.
     fn setup_visible_in_stage(&self, entry: &StoredSystemEntry, stage_idx: usize) -> bool {
         self.system_visible_in_stage(entry, stage_idx)
     }
 
     /// Writes the organized schedule to `path` as a Graphviz DOT file.
-    ///
-    /// Render with `dot -Tpng schedule.dot -o schedule.png`. Usually invoked
-    /// indirectly via [`Scheduler::enable_schedule_print`] rather than directly.
     pub fn write_dot(&self, path: &str) {
         use std::io::Write;
+        let out = self.render_dot();
+        let mut file = std::fs::File::create(path).expect("Failed to create DOT file");
+        file.write_all(out.as_bytes())
+            .expect("Failed to write DOT file");
+        println!("Schedule DOT file written to: {}", path);
+    }
+
+    fn render_dot(&self) -> String {
         let mut out = String::new();
         out.push_str("digraph schedule {\n");
         out.push_str("    node [shape=box, style=filled, fillcolor=lightyellow];\n\n");
 
-        // Helper to make valid DOT node IDs
         let node_id = |prefix: &str, idx: usize| -> String { format!("{}_{}", prefix, idx) };
-
-        // Capture stage_names for use in closures
         let stage_names = &self.stage_names;
 
-        // Check if a condition matches a specific stage index
-        let cond_matches_stage = |cond: &str, si: usize| -> bool {
-            Self::condition_stage_index_static(cond, stage_names) == Some(si)
+        // Whole-stage conditions (in_state/in_stage/first_stage_only) are redundant inside their
+        // matching stage cluster, whereas one-shot on_enter_* conditions remain conditional there.
+        let cond_redundant_in_stage = |cond: &str, si: usize| -> bool {
+            !cond.starts_with("on_enter_")
+                && Self::condition_stage_index_static(cond, stage_names) == Some(si)
         };
 
-        // Helper to build a node label with optional condition annotation.
-        // When `current_stage` is Some, conditions that match that stage are suppressed
-        // (e.g. first_stage_only() in stage 0 is redundant).
         let make_label = |entry: &StoredSystemEntry, current_stage: Option<usize>| -> String {
             let short = Self::short_name(&entry.name);
             let mut label = if let Some(lbl) = &entry.label {
                 format!("{}\\n[{}]", short, lbl)
             } else {
-                short.to_string()
+                short
             };
             if let Some(cond) = &entry.condition_name {
                 let show_cond = match current_stage {
-                    Some(si) => !cond_matches_stage(cond, si),
+                    Some(si) => !cond_redundant_in_stage(cond, si),
                     None => true,
                 };
                 if show_cond {
@@ -189,12 +222,10 @@ impl Scheduler {
             label
         };
 
-        // Helper to build node style (dashed border for conditional systems).
-        // Suppresses dashed border when the condition matches the current stage.
         let node_style = |entry: &StoredSystemEntry, current_stage: Option<usize>| -> String {
             let is_conditional = match &entry.condition_name {
                 Some(cond) => match current_stage {
-                    Some(si) => !cond_matches_stage(cond, si),
+                    Some(si) => !cond_redundant_in_stage(cond, si),
                     None => true,
                 },
                 None => false,
@@ -206,33 +237,18 @@ impl Scheduler {
             }
         };
 
-        // Build setup groups once
-        let mut setup_groups: Vec<(String, Vec<(usize, &StoredSystemEntry)>)> = Vec::new();
-        for (i, (entry, phase)) in self.setup_systems.iter().enumerate() {
-            let set_name = phase.phase_name().to_string();
-            if let Some(last) = setup_groups.last_mut() {
-                if last.0 == set_name {
-                    last.1.push((i, entry));
-                    continue;
-                }
-            }
-            setup_groups.push((set_name, vec![(i, entry)]));
-        }
-
         if self.stage_names.is_empty() {
-            // No stages — single-loop layout with TB
             out.insert_str("digraph schedule {\n".len(), "    rankdir=TB;\n");
+            let setup_groups = group_by_phase(&self.setup_systems, |_| true);
             self.write_dot_flat(&mut out, &node_id, &make_label, &node_style, &setup_groups);
         } else {
-            // Per-stage layout: stages left-to-right, pipelines top-to-bottom
             out.insert_str(
                 "digraph schedule {\n".len(),
                 "    rankdir=TB;\n    newrank=true;\n",
             );
-            self.write_dot_per_stage(&mut out, &node_id, &make_label, &node_style, &setup_groups);
+            self.write_dot_per_stage(&mut out, &node_id, &make_label, &node_style);
         }
 
-        // Legend
         out.push_str("    subgraph cluster_legend {\n");
         out.push_str("        label=\"Legend\";\n");
         out.push_str("        style=filled; fillcolor=white;\n");
@@ -248,31 +264,19 @@ impl Scheduler {
         out.push_str("    }\n\n");
 
         out.push_str("}\n");
-
-        let mut file = std::fs::File::create(path).expect("Failed to create DOT file");
-        file.write_all(out.as_bytes())
-            .expect("Failed to write DOT file");
-        println!("Schedule DOT file written to: {}", path);
+        out
     }
 
-    /// Emits a DOT subgraph cluster for a [`SystemGroup`], with inner phase sub-clusters,
-    /// execution edges, and an optional loop back-edge.
     fn emit_group_subgraph(
         out: &mut String,
         info: &SystemGroupInfo,
         entry: &StoredSystemEntry,
         idx: usize,
         prefix: &str,
-        current_stage: Option<usize>,
-        make_label: &dyn Fn(&StoredSystemEntry, Option<usize>) -> String,
         indent: &str,
     ) {
-        let _ = (current_stage, make_label);
         let gprefix = format!("{}_{}_g", prefix, idx);
-        let group_name = &entry.name;
-
-        // Group label with loop info
-        let mut glabel = group_name.clone();
+        let mut glabel = entry.name.clone();
         if let Some(cond) = &info.loop_condition_name {
             let max = info.max_iterations.unwrap_or(0);
             glabel.push_str(&format!(
@@ -292,7 +296,6 @@ impl Scheduler {
             indent
         ));
 
-        // Group inner systems by phase name for sub-clusters
         let mut phase_groups: Vec<(&str, Vec<usize>)> = Vec::new();
         for (j, (_sys_name, phase_name)) in info.inner_systems.iter().enumerate() {
             if let Some(last) = phase_groups.last_mut() {
@@ -304,10 +307,14 @@ impl Scheduler {
             phase_groups.push((phase_name.as_str(), vec![j]));
         }
 
-        for (phase_name, indices) in &phase_groups {
+        for (pg_idx, (phase_name, indices)) in phase_groups.iter().enumerate() {
             out.push_str(&format!(
-                "{}    subgraph cluster_group_{}_{}_{} {{\n",
-                indent, prefix, idx, phase_name
+                "{}    subgraph cluster_group_{}_{}_{}_{} {{\n",
+                indent,
+                prefix,
+                idx,
+                pg_idx,
+                sanitize_dot_id(phase_name)
             ));
             out.push_str(&format!("{}        label=\"{}\";\n", indent, phase_name));
             out.push_str(&format!(
@@ -324,7 +331,6 @@ impl Scheduler {
             out.push_str(&format!("{}    }}\n", indent));
         }
 
-        // Execution edges between consecutive inner systems
         for j in 0..info.inner_systems.len().saturating_sub(1) {
             out.push_str(&format!(
                 "{}    {}{} -> {}{} [color=blue, style=bold];\n",
@@ -336,7 +342,6 @@ impl Scheduler {
             ));
         }
 
-        // Loop back-edge
         if info.loop_condition_name.is_some() && !info.inner_systems.is_empty() {
             let last_j = info.inner_systems.len() - 1;
             let cond_short = info
@@ -353,21 +358,25 @@ impl Scheduler {
         out.push_str(&format!("{}}}\n", indent));
     }
 
-    /// Flat single-loop DOT layout (no stages). Setup shown once, then one run loop.
     fn write_dot_flat(
         &self,
         out: &mut String,
         node_id: &dyn Fn(&str, usize) -> String,
         make_label: &dyn Fn(&StoredSystemEntry, Option<usize>) -> String,
         node_style: &dyn Fn(&StoredSystemEntry, Option<usize>) -> String,
-        setup_groups: &[(String, Vec<(usize, &StoredSystemEntry)>)],
+        setup_groups: &[PhaseGroup<'_>],
     ) {
-        // Setup systems
-        for (set_name, entries) in setup_groups {
-            out.push_str(&format!("    subgraph cluster_setup_{} {{\n", set_name));
-            out.push_str(&format!("        label=\"Setup: {}\";\n", set_name));
+        for (g, group) in setup_groups.iter().enumerate() {
+            let ns = group.sort_key.0;
+            out.push_str(&format!(
+                "    subgraph cluster_setup_ns{}_{}_{} {{\n",
+                ns,
+                g,
+                sanitize_dot_id(group.name)
+            ));
+            out.push_str(&format!("        label=\"Setup: {}\";\n", group.name));
             out.push_str("        style=filled; fillcolor=lightblue;\n");
-            for &(i, entry) in entries {
+            for &(i, entry) in &group.entries {
                 out.push_str(&format!(
                     "        {} [label=\"{}\", {}];\n",
                     node_id("setup", i),
@@ -378,15 +387,15 @@ impl Scheduler {
             out.push_str("    }\n\n");
         }
         for i in 0..setup_groups.len().saturating_sub(1) {
-            let tail = node_id("setup", setup_groups[i].1.last().unwrap().0);
-            let head = node_id("setup", setup_groups[i + 1].1.first().unwrap().0);
+            let tail = node_id("setup", setup_groups[i].entries.last().unwrap().0);
+            let head = node_id("setup", setup_groups[i + 1].entries.first().unwrap().0);
             out.push_str(&format!(
                 "    {} -> {} [color=blue, style=bold];\n",
                 tail, head
             ));
         }
-        for (_set_name, entries) in setup_groups {
-            for w in entries.windows(2) {
+        for group in setup_groups {
+            for w in group.entries.windows(2) {
                 out.push_str(&format!(
                     "    {} -> {} [color=blue, style=bold];\n",
                     node_id("setup", w[0].0),
@@ -395,32 +404,23 @@ impl Scheduler {
             }
         }
 
-        // Update systems
-        let mut update_groups: Vec<(String, Vec<(usize, &StoredSystemEntry)>)> = Vec::new();
-        for (i, (entry, phase)) in self.update_systems.iter().enumerate() {
-            let set_name = phase.phase_name().to_string();
-            if let Some(last) = update_groups.last_mut() {
-                if last.0 == set_name {
-                    last.1.push((i, entry));
-                    continue;
-                }
-            }
-            update_groups.push((set_name, vec![(i, entry)]));
-        }
-
-        // Build first/last node ID maps (groups have different first/last nodes)
+        let update_groups = group_by_phase(&self.update_systems, |_| true);
         let mut first_id: HashMap<usize, String> = HashMap::new();
         let mut last_id: HashMap<usize, String> = HashMap::new();
 
-        for (set_name, entries) in &update_groups {
-            out.push_str(&format!("    subgraph cluster_{} {{\n", set_name));
-            out.push_str(&format!("        label=\"{}\";\n", set_name));
+        for (g, group) in update_groups.iter().enumerate() {
+            let ns = group.sort_key.0;
+            out.push_str(&format!(
+                "    subgraph cluster_ns{}_{}_{} {{\n",
+                ns,
+                g,
+                sanitize_dot_id(group.name)
+            ));
+            out.push_str(&format!("        label=\"{}\";\n", group.name));
             out.push_str("        style=filled; fillcolor=lightyellow;\n");
-            for &(i, entry) in entries {
+            for &(i, entry) in &group.entries {
                 if let Some(info) = entry.system.group_info() {
-                    Self::emit_group_subgraph(
-                        out, info, entry, i, "update", None, make_label, "        ",
-                    );
+                    Self::emit_group_subgraph(out, info, entry, i, "update", "        ");
                     if !info.inner_systems.is_empty() {
                         first_id.insert(i, format!("update_{}_g0", i));
                         last_id
@@ -445,8 +445,8 @@ impl Scheduler {
             out.push_str("    }\n\n");
         }
 
-        for (_set_name, entries) in &update_groups {
-            for w in entries.windows(2) {
+        for group in &update_groups {
+            for w in group.entries.windows(2) {
                 out.push_str(&format!(
                     "    {} -> {} [color=blue, style=bold];\n",
                     last_id[&w[0].0], first_id[&w[1].0]
@@ -454,7 +454,6 @@ impl Scheduler {
             }
         }
 
-        // Before/after constraint edges (use first_id for targets)
         let mut label_to_first: HashMap<String, String> = HashMap::new();
         for (i, (entry, _)) in self.update_systems.iter().enumerate() {
             if let Some(lbl) = &entry.label {
@@ -492,14 +491,13 @@ impl Scheduler {
             }
         }
 
-        // Cluster-to-cluster edges
         let tails: Vec<&String> = update_groups
             .iter()
-            .map(|(_, e)| &last_id[&e.last().unwrap().0])
+            .map(|g| &last_id[&g.entries.last().unwrap().0])
             .collect();
         let heads: Vec<&String> = update_groups
             .iter()
-            .map(|(_, e)| &first_id[&e.first().unwrap().0])
+            .map(|g| &first_id[&g.entries.first().unwrap().0])
             .collect();
         for i in 0..tails.len().saturating_sub(1) {
             out.push_str(&format!(
@@ -517,7 +515,7 @@ impl Scheduler {
         }
         if !setup_groups.is_empty() && !heads.is_empty() {
             let last_setup = setup_groups.last().unwrap();
-            let last_setup_node = node_id("setup", last_setup.1.last().unwrap().0);
+            let last_setup_node = node_id("setup", last_setup.entries.last().unwrap().0);
             out.push_str(&format!(
                 "    {} -> {} [color=blue, style=bold, label=\"start run\"];\n",
                 last_setup_node, heads[0]
@@ -525,20 +523,17 @@ impl Scheduler {
         }
     }
 
-    /// Per-stage DOT layout: stages left-to-right, each with Setup → Run pipeline top-to-bottom.
     fn write_dot_per_stage(
         &self,
         out: &mut String,
         node_id: &dyn Fn(&str, usize) -> String,
         make_label: &dyn Fn(&StoredSystemEntry, Option<usize>) -> String,
         node_style: &dyn Fn(&StoredSystemEntry, Option<usize>) -> String,
-        _setup_groups: &[(String, Vec<(usize, &StoredSystemEntry)>)],
     ) {
         let stage_colors = [
             "#E8F5E9", "#E3F2FD", "#FFF3E0", "#F3E5F5", "#FFFDE7", "#FCE4EC",
         ];
 
-        // Collect first-node IDs from each stage for rank=same alignment
         let mut stage_first_nodes: Vec<String> = Vec::new();
 
         for (si, stage_name) in self.stage_names.iter().enumerate() {
@@ -550,32 +545,22 @@ impl Scheduler {
             out.push_str(&format!("        style=filled; fillcolor=\"{}\";\n", fill));
             out.push_str("        color=darkgreen; penwidth=2;\n");
 
-            // ── Setup systems within this stage ──────────────────────────
-            let mut stage_setup_groups: Vec<(String, Vec<(usize, &StoredSystemEntry)>)> =
-                Vec::new();
-            for (i, (entry, phase)) in self.setup_systems.iter().enumerate() {
-                if !self.setup_visible_in_stage(entry, si) {
-                    continue;
-                }
-                let set_name = phase.phase_name().to_string();
-                if let Some(last) = stage_setup_groups.last_mut() {
-                    if last.0 == set_name {
-                        last.1.push((i, entry));
-                        continue;
-                    }
-                }
-                stage_setup_groups.push((set_name, vec![(i, entry)]));
-            }
+            let stage_setup_groups =
+                group_by_phase(&self.setup_systems, |e| self.setup_visible_in_stage(e, si));
 
-            for (set_name, entries) in &stage_setup_groups {
+            for (g, group) in stage_setup_groups.iter().enumerate() {
                 let setup_prefix = format!("{}setup", prefix);
+                let ns = group.sort_key.0;
                 out.push_str(&format!(
-                    "        subgraph cluster_{}_setup_{} {{\n",
-                    set_name, si
+                    "        subgraph cluster_s{}_setup_ns{}_{}_{} {{\n",
+                    si,
+                    ns,
+                    g,
+                    sanitize_dot_id(group.name)
                 ));
-                out.push_str(&format!("            label=\"Setup: {}\";\n", set_name));
+                out.push_str(&format!("            label=\"Setup: {}\";\n", group.name));
                 out.push_str("            style=filled; fillcolor=lightblue;\n");
-                for &(i, entry) in entries {
+                for &(i, entry) in &group.entries {
                     out.push_str(&format!(
                         "            {} [label=\"{}\", {}];\n",
                         node_id(&setup_prefix, i),
@@ -586,45 +571,27 @@ impl Scheduler {
                 out.push_str("        }\n");
             }
 
-            // ── Update systems within this stage ─────────────────────────
-            let mut stage_groups: Vec<(String, Vec<(usize, &StoredSystemEntry)>)> = Vec::new();
-            for (i, (entry, phase)) in self.update_systems.iter().enumerate() {
-                if !self.system_visible_in_stage(entry, si) {
-                    continue;
-                }
-                let set_name = phase.phase_name().to_string();
-                if let Some(last) = stage_groups.last_mut() {
-                    if last.0 == set_name {
-                        last.1.push((i, entry));
-                        continue;
-                    }
-                }
-                stage_groups.push((set_name, vec![(i, entry)]));
-            }
+            let stage_groups = group_by_phase(&self.update_systems, |e| {
+                self.system_visible_in_stage(e, si)
+            });
 
-            // Build first/last node ID maps for this stage
             let mut stage_first_id: HashMap<usize, String> = HashMap::new();
             let mut stage_last_id: HashMap<usize, String> = HashMap::new();
 
-            for (set_name, entries) in &stage_groups {
+            for (g, group) in stage_groups.iter().enumerate() {
+                let ns = group.sort_key.0;
                 out.push_str(&format!(
-                    "        subgraph cluster_{}_s{} {{\n",
-                    set_name, si
+                    "        subgraph cluster_s{}_ns{}_{}_{} {{\n",
+                    si,
+                    ns,
+                    g,
+                    sanitize_dot_id(group.name)
                 ));
-                out.push_str(&format!("            label=\"{}\";\n", set_name));
+                out.push_str(&format!("            label=\"{}\";\n", group.name));
                 out.push_str("            style=filled; fillcolor=lightyellow;\n");
-                for &(i, entry) in entries {
+                for &(i, entry) in &group.entries {
                     if let Some(info) = entry.system.group_info() {
-                        Self::emit_group_subgraph(
-                            out,
-                            info,
-                            entry,
-                            i,
-                            &prefix,
-                            Some(si),
-                            make_label,
-                            "            ",
-                        );
+                        Self::emit_group_subgraph(out, info, entry, i, &prefix, "            ");
                         if !info.inner_systems.is_empty() {
                             stage_first_id.insert(i, format!("{}_{}_g0", prefix, i));
                             stage_last_id.insert(
@@ -653,22 +620,18 @@ impl Scheduler {
 
             out.push_str("    }\n\n");
 
-            // Track first node for rank=same alignment
             let setup_prefix = format!("{}setup", prefix);
             let first_node_id = if let Some(first_sg) = stage_setup_groups.first() {
-                node_id(&setup_prefix, first_sg.1.first().unwrap().0)
+                node_id(&setup_prefix, first_sg.entries.first().unwrap().0)
             } else if let Some(first_ug) = stage_groups.first() {
-                stage_first_id[&first_ug.1.first().unwrap().0].clone()
+                stage_first_id[&first_ug.entries.first().unwrap().0].clone()
             } else {
-                continue; // empty stage
+                continue;
             };
-            stage_first_nodes.push(first_node_id.clone());
+            stage_first_nodes.push(first_node_id);
 
-            // ── Intra-stage edges ────────────────────────────────────────
-
-            // Setup intra-group edges
-            for (_set_name, entries) in &stage_setup_groups {
-                for w in entries.windows(2) {
+            for group in &stage_setup_groups {
+                for w in group.entries.windows(2) {
                     out.push_str(&format!(
                         "    {} -> {} [color=blue, style=bold];\n",
                         node_id(&setup_prefix, w[0].0),
@@ -676,12 +639,11 @@ impl Scheduler {
                     ));
                 }
             }
-            // Setup inter-group edges
             for g in 0..stage_setup_groups.len().saturating_sub(1) {
-                let tail = node_id(&setup_prefix, stage_setup_groups[g].1.last().unwrap().0);
+                let tail = node_id(&setup_prefix, stage_setup_groups[g].entries.last().unwrap().0);
                 let head = node_id(
                     &setup_prefix,
-                    stage_setup_groups[g + 1].1.first().unwrap().0,
+                    stage_setup_groups[g + 1].entries.first().unwrap().0,
                 );
                 out.push_str(&format!(
                     "    {} -> {} [color=blue, style=bold];\n",
@@ -689,38 +651,34 @@ impl Scheduler {
                 ));
             }
 
-            // Setup → Run transition within this stage
             if let (Some(last_sg), Some(first_ug)) =
                 (stage_setup_groups.last(), stage_groups.first())
             {
-                let tail = node_id(&setup_prefix, last_sg.1.last().unwrap().0);
-                let head = &stage_first_id[&first_ug.1.first().unwrap().0];
+                let tail = node_id(&setup_prefix, last_sg.entries.last().unwrap().0);
+                let head = &stage_first_id[&first_ug.entries.first().unwrap().0];
                 out.push_str(&format!(
                     "    {} -> {} [color=blue, style=bold, label=\"start run\"];\n",
                     tail, head
                 ));
             }
 
-            // Update intra-group edges (using first/last IDs for groups)
-            for (_set_name, entries) in &stage_groups {
-                for w in entries.windows(2) {
+            for group in &stage_groups {
+                for w in group.entries.windows(2) {
                     out.push_str(&format!(
                         "    {} -> {} [color=blue, style=bold];\n",
                         stage_last_id[&w[0].0], stage_first_id[&w[1].0]
                     ));
                 }
             }
-            // Update inter-group edges
             for g in 0..stage_groups.len().saturating_sub(1) {
-                let tail = &stage_last_id[&stage_groups[g].1.last().unwrap().0];
-                let head = &stage_first_id[&stage_groups[g + 1].1.first().unwrap().0];
+                let tail = &stage_last_id[&stage_groups[g].entries.last().unwrap().0];
+                let head = &stage_first_id[&stage_groups[g + 1].entries.first().unwrap().0];
                 out.push_str(&format!(
                     "    {} -> {} [color=blue, style=bold];\n",
                     tail, head
                 ));
             }
 
-            // Before/after constraint edges
             let mut label_to_node: HashMap<String, String> = HashMap::new();
             for (i, (entry, _)) in self.update_systems.iter().enumerate() {
                 if !self.system_visible_in_stage(entry, si) {
@@ -779,12 +737,11 @@ impl Scheduler {
                 }
             }
 
-            // Run loop: last update → first update
             if let (Some(first_ug), Some(last_ug)) = (stage_groups.first(), stage_groups.last()) {
-                let first_run = &stage_first_id[&first_ug.1.first().unwrap().0];
-                let last_run = &stage_last_id[&last_ug.1.last().unwrap().0];
+                let first_run = &stage_first_id[&first_ug.entries.first().unwrap().0];
+                let last_run = &stage_last_id[&last_ug.entries.last().unwrap().0];
 
-                if stage_groups.len() >= 2 || first_ug.1.len() >= 2 {
+                if stage_groups.len() >= 2 || first_ug.entries.len() >= 2 {
                     out.push_str(&format!(
                         "    {} -> {} [color=green, style=bold, label=\"run loop\", constraint=false];\n",
                         last_run, first_run
@@ -793,14 +750,11 @@ impl Scheduler {
             }
         }
 
-        // Inter-stage "next stage" edges (constraint=false so they go sideways)
-        // We connect from the last run node of stage N to the first setup node of stage N+1.
         for si in 0..self.stage_names.len().saturating_sub(1) {
             let this_prefix = format!("s{}", si);
             let next_prefix = format!("s{}", si + 1);
             let next_setup_prefix = format!("{}setup", next_prefix);
 
-            // Find last update node of current stage (group-aware)
             let last_node = self
                 .update_systems
                 .iter()
@@ -821,7 +775,6 @@ impl Scheduler {
                     node_id(&this_prefix, i)
                 });
 
-            // Find first node of next stage (setup first, then update; group-aware)
             let first_node = self
                 .setup_systems
                 .iter()
@@ -851,12 +804,120 @@ impl Scheduler {
             }
         }
 
-        // Force stages side-by-side using rank=same on first nodes
         if stage_first_nodes.len() >= 2 {
             out.push_str(&format!(
                 "    {{ rank=same; {} }}\n\n",
                 stage_first_nodes.join("; ")
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{on_enter_stage, on_enter_state, CurrentState, ScheduleSet, SystemExt};
+
+    #[derive(Clone, Copy, Debug)]
+    enum WeirdPhase {
+        PostForce,
+    }
+    impl ScheduleSet for WeirdPhase {
+        fn to_index(&self) -> u32 {
+            0
+        }
+        fn name(&self) -> &'static str {
+            "Post-Force :: Step 1"
+        }
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum SolverA {
+        Force,
+    }
+    impl ScheduleSet for SolverA {
+        fn to_index(&self) -> u32 {
+            0
+        }
+        fn name(&self) -> &'static str {
+            "Force"
+        }
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum SolverB {
+        Force,
+    }
+    impl ScheduleSet for SolverB {
+        fn to_index(&self) -> u32 {
+            0
+        }
+        fn name(&self) -> &'static str {
+            "Force"
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum SimPhase {
+        Fill,
+        Drain,
+    }
+
+    fn sys_a() {}
+    fn sys_b() {}
+    fn on_drain_state() {}
+    fn on_drain_stage() {}
+
+    #[test]
+    fn dot_sanitizes_cluster_ids() {
+        let mut s = Scheduler::default();
+        s.add_update_system(sys_a, WeirdPhase::PostForce);
+        s.organize_systems();
+        let dot = s.render_dot();
+        assert!(dot.contains("subgraph cluster_ns0_0_Post_Force____Step_1 {"));
+        assert!(dot.contains("label=\"Post-Force :: Step 1\";"));
+    }
+
+    #[test]
+    fn dot_disambiguates_same_phase_name_across_namespaces() {
+        let mut s = Scheduler::default();
+        s.set_schedule_namespace::<SolverA>(0);
+        s.set_schedule_namespace::<SolverB>(1);
+        s.add_update_system(sys_a, SolverA::Force);
+        s.add_update_system(sys_b, SolverB::Force);
+        s.organize_systems();
+        let dot = s.render_dot();
+        assert!(dot.contains("subgraph cluster_ns0_0_Force {"));
+        assert!(dot.contains("subgraph cluster_ns1_1_Force {"));
+    }
+
+    #[test]
+    fn on_enter_state_and_stage_only_appear_in_matching_stage() {
+        let mut s = Scheduler::default();
+        s.add_scheduler_manager();
+        s.add_resource(CurrentState(SimPhase::Fill));
+        s.set_stage_names(&["fill", "drain"]);
+        s.add_update_system(
+            on_drain_state.run_if(on_enter_state(SimPhase::Drain)),
+            SolverA::Force,
+        );
+        s.add_update_system(
+            on_drain_stage.run_if(on_enter_stage("drain")),
+            SolverA::Force,
+        );
+        s.organize_systems();
+
+        let dot = s.render_dot();
+        let stage0_start = dot.find("subgraph cluster_stage_0").unwrap();
+        let stage1_start = dot.find("subgraph cluster_stage_1").unwrap();
+        let stage0_block = &dot[stage0_start..stage1_start];
+        let stage1_block = &dot[stage1_start..];
+
+        assert!(!stage0_block.contains("on_drain_state"));
+        assert!(!stage0_block.contains("on_drain_stage"));
+        assert!(stage1_block.contains("on_drain_state"));
+        assert!(stage1_block.contains("on_drain_stage"));
+        assert!(stage1_block.contains("run_if: on_enter_state(Drain)"));
+        assert!(stage1_block.contains("run_if: on_enter_stage(drain)"));
     }
 }

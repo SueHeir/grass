@@ -1,128 +1,8 @@
-//! Dependency-injection scheduler with [`Res`]/[`ResMut`] resource access and ordered system execution.
-//!
-//! # Overview
-//!
-//! This crate provides a lightweight, Bevy-inspired scheduler for explicit, time-stepping
-//! particle and grid solvers.
-//! Systems are plain functions whose parameters implement [`SystemParam`]. The scheduler
-//! resolves resource indices at startup and executes systems in [`ScheduleSet`] order each
-//! timestep.
-//!
-//! # Architecture
-//!
-//! - **Resources**: Typed values stored in a flat `Vec<RefCell<Box<dyn Any>>>`, indexed by
-//!   [`TypeId`](std::any::TypeId). Systems access them via [`Res<T>`] (shared) or
-//!   [`ResMut<T>`] (exclusive).
-//! - **Systems**: Functions with up to 10 [`SystemParam`] parameters, automatically converted
-//!   via [`IntoSystem`]. Systems are grouped into [`ScheduleSet`] phases and topologically
-//!   sorted within each phase using `before`/`after` constraints.
-//! - **Conditions**: Boolean functions attached via [`.run_if()`](SystemExt::run_if) that gate
-//!   whether a system executes on a given timestep.
-//! - **States**: [`CurrentState<S>`] / [`NextState<S>`] pairs for state-machine-driven
-//!   simulations, with [`in_state()`] and [`in_stage()`] run conditions.
-//!
-//! # How execution order is decided
-//!
-//! Each timestep, every registered update system runs exactly once, in an
-//! order computed by three layered rules — applied in this sequence:
-//!
-//! 1. **Sort by `(namespace, index)`.** Each system carries a [`StoredPhase`]
-//!    whose `index` comes from its `ScheduleSet` variant's
-//!    [`to_index()`](ScheduleSet::to_index) and whose `namespace` defaults to
-//!    `0` (see the footgun below). Systems are ordered first by namespace,
-//!    then by phase index.
-//! 2. **Topologically sort within each `(namespace, index)` group** using
-//!    Kahn's algorithm over the `.before()` / `.after()` constraints declared
-//!    on those systems.
-//! 3. **Registration-order tie-break.** Systems left unordered by steps 1–2
-//!    (same `(namespace, index)`, no relative constraint) run in the order
-//!    they were registered.
-//!
-//! ## Footgun #1: every `ScheduleSet` enum defaults to namespace 0
-//!
-//! Phase indices come from `to_index()`, which a derived `ScheduleSet`
-//! numbers `0, 1, 2, …` *per enum*. The namespace, however, defaults to `0`
-//! for **every** enum. So if two solvers each define their own phase enum —
-//! say `FluidPhase::Force` (index 0) and `SolidPhase::Force` (index 0) —
-//! both land at `(namespace 0, index 0)` and their systems **interleave**
-//! instead of one solver running fully before the other. There is no error;
-//! the ordering is just silently wrong.
-//!
-//! Three ways to separate them (pick one):
-//!
-//! - **Per-enum:** [`Scheduler::set_schedule_namespace::<E>(n)`](Scheduler::set_schedule_namespace)
-//!   assigns namespace `n` to every system registered under enum `E`.
-//! - **Bulk, ordered:** the [`chain_namespaces!`] macro assigns `0, 1, 2, …`
-//!   to the enums you list, left to right.
-//! - **Explicit tree:** build a [`Schedule`] and install it with
-//!   [`Scheduler::set_schedule`] — the tree's walk order *is* the namespace
-//!   assignment, and it additionally supports loops and branches.
-//!
-//! ```rust
-//! # use grass_scheduler::prelude::*;
-//! # use grass_scheduler::chain_namespaces;
-//! # #[derive(Debug, Clone, Copy)] enum FluidPhase { Force }
-//! # impl ScheduleSet for FluidPhase { fn to_index(&self) -> u32 { 0 } fn name(&self) -> &'static str { "Force" } }
-//! # #[derive(Debug, Clone, Copy)] enum SolidPhase { Force }
-//! # impl ScheduleSet for SolidPhase { fn to_index(&self) -> u32 { 0 } fn name(&self) -> &'static str { "Force" } }
-//! # let mut scheduler = Scheduler::default();
-//! // FluidPhase systems run entirely before SolidPhase systems:
-//! chain_namespaces!(scheduler, FluidPhase, SolidPhase);
-//! ```
-//!
-//! # Choosing a scheduling primitive
-//!
-//! | Primitive | Use when |
-//! |-----------|----------|
-//! | Plain phases (`add_update_system(sys, Phase::X)`) | One linear pass per step; ordering is just `(namespace, index)` + before/after. |
-//! | [`SystemGroup`] (`.loop_while(cond, max)`) | A *block of systems inside one phase* must iterate (e.g. a fixed-point coupling sub-loop). |
-//! | [`Schedule`] tree (`set_schedule`) | The whole step needs structure: ordered phases plus `loop_until` / `branch` over them. |
-//!
-//! [`SystemGroup::loop_while`] repeats **while** its condition stays `true`;
-//! [`Schedule`]'s `loop_until` repeats **until** its condition becomes `true`
-//! (the inverse). In both cases the condition is evaluated **after** each
-//! iteration, so the loop body always runs at least once.
-//!
-//! # Diagnostics
-//!
-//! - `SIM_TRACE` env var — when set, prints each system name to stderr as it
-//!   executes (via [`run_flat`](Scheduler::run_flat)).
-//! - `SIM_SUPPRESS_WARNINGS` env var — when set, suppresses the schedule
-//!   validation warnings normally printed at the end of
-//!   [`organize_systems`](Scheduler::organize_systems).
-//! - [`Scheduler::enable_schedule_print`] — writes a Graphviz `schedule.dot`
-//!   after organizing (render with `dot -Tpng schedule.dot`).
-//! - [`Scheduler::start`] prints a per-system timing table when the run loop
-//!   ends.
-//!
-//! # Example
-//!
-//! ```rust
-//! use grass_scheduler::prelude::*;
-//!
-//! #[derive(Debug, Clone, Copy)]
-//! enum MySchedule { Force }
-//!
-//! impl ScheduleSet for MySchedule {
-//!     fn to_index(&self) -> u32 { 0 }
-//!     fn name(&self) -> &'static str { "Force" }
-//! }
-//!
-//! struct Temperature(f64);
-//!
-//! fn compute_forces(temp: Res<Temperature>) {
-//!     // Access temperature as &Temperature via Deref
-//!     let _t = temp.0;
-//! }
-//!
-//! let mut scheduler = Scheduler::default();
-//! scheduler.add_resource(Temperature(300.0));
-//! scheduler.add_update_system(compute_forces, MySchedule::Force);
-//! ```
+//! Dependency-injection scheduler with typed resources, phase ordering, run conditions, and hierarchical schedules.
 
 #![allow(clippy::too_many_arguments)]
 #![warn(missing_docs)]
-// ANCHOR: All
+
 pub mod coherence;
 pub mod iterative;
 pub mod log;
@@ -169,7 +49,6 @@ mod tests {
     use std::cell::RefCell;
     use std::collections::HashMap;
 
-    // Test schedule that mirrors the standard Verlet phase names (for warning tests)
     #[derive(Clone, Copy, Debug)]
     enum TestSchedule {
         InitialIntegration,
@@ -234,8 +113,6 @@ mod tests {
         assert_eq!(res.unwrap().0, 42);
     }
 
-    // ── Phase 1: access metadata (read/write surfaced to the scheduler) ──────────
-
     #[test]
     fn access_kind_reported_for_res_resmut_and_local() {
         struct A(i32);
@@ -249,7 +126,6 @@ mod tests {
         let missing = s.prepare(&index, &resources);
         assert!(missing.is_empty());
         let acc = s.accesses();
-        // Local contributes no tracked access; A reads slot 7, B writes slot 3.
         assert_eq!(acc.len(), 2);
         assert!(acc.contains(&(7, AccessKind::Read)));
         assert!(acc.contains(&(3, AccessKind::Write)));
@@ -260,17 +136,14 @@ mod tests {
         struct C(i32);
         fn sys(_c: Option<ResMut<C>>) {}
         let mut s = sys.into_system();
-        // Missing optional: no validation error, and nothing recorded (idx == MAX).
         let empty = HashMap::new();
         let resources = Vec::new();
         assert!(s.prepare(&empty, &resources).is_empty());
         assert!(s.accesses().is_empty());
-        // Present: recorded as a Write at its slot.
         let mut index = HashMap::new();
         index.insert(TypeId::of::<C>(), 1usize);
         s.prepare(&index, &resources);
         assert_eq!(s.accesses(), &[(1, AccessKind::Write)]);
-        // Re-prepare must not duplicate (accesses cleared each time).
         s.prepare(&index, &resources);
         assert_eq!(s.accesses(), &[(1, AccessKind::Write)]);
     }
@@ -376,8 +249,6 @@ mod tests {
         assert_eq!(scheduler.update_systems.len(), 0);
     }
 
-    // ─── requires_label tests ────────────────────────────────────────────────
-
     fn force_a() {}
     fn force_b() {}
 
@@ -470,8 +341,6 @@ mod tests {
         scheduler.organize_systems();
     }
 
-    // ─── warning callback tests ─────────────────────────────────────
-
     #[test]
     fn no_warnings_without_callback() {
         let mut scheduler = Scheduler::default();
@@ -500,8 +369,6 @@ mod tests {
         let warnings = scheduler.schedule_warnings();
         assert_eq!(warnings, vec!["found Force"]);
     }
-
-    // ─── function-handle-based ordering tests ─────────────────────────────────
 
     struct Counter(i32);
 
@@ -574,8 +441,6 @@ mod tests {
         let c = scheduler.get_resource_ref::<Counter>().unwrap();
         assert_eq!(c.0, 2);
     }
-
-    // ─── typed system labels ────────────────────────────────────────────────
 
     struct TypedFirst;
     impl SystemLabel for TypedFirst {
@@ -656,8 +521,6 @@ mod tests {
             .expect("panic payload should be a string")
     }
 
-    // ─── Custom ScheduleSet tests ─────────────────────────────────────────
-
     #[derive(Clone, Copy, Debug)]
     enum CustomSchedule {
         PhaseA,
@@ -701,7 +564,6 @@ mod tests {
         let mut scheduler = Scheduler::default();
         scheduler.suppress_warnings = true;
         scheduler.add_resource(ExecutionLog(Vec::new()));
-        // Register in reverse order to verify sorting
         scheduler.add_update_system(custom_phase_c, CustomSchedule::PhaseC);
         scheduler.add_update_system(custom_phase_a, CustomSchedule::PhaseA);
         scheduler.add_update_system(custom_phase_b, CustomSchedule::PhaseB);
@@ -718,7 +580,6 @@ mod tests {
         scheduler.add_resource(ExecutionLog(Vec::new()));
         scheduler.add_update_system(custom_phase_a, CustomSchedule::PhaseA);
         scheduler.add_update_system(custom_phase_b, CustomSchedule::PhaseB);
-        // No warnings should fire — no warning callback registered
         let warnings = scheduler.schedule_warnings();
         assert!(
             warnings.is_empty(),
@@ -726,8 +587,6 @@ mod tests {
             warnings
         );
     }
-
-    // ─── SystemGroup tests ──────────────────────────────────────────────────
 
     #[derive(Clone, Copy, Debug)]
     enum GroupPhase {
@@ -768,7 +627,6 @@ mod tests {
         let mut scheduler = Scheduler::default();
         scheduler.suppress_warnings = true;
         scheduler.add_resource(ExecutionLog(Vec::new()));
-        // Register in reverse phase order to test sorting
         let group = SystemGroup::new("test_group")
             .add_system(group_sys_c, GroupPhase::Third)
             .add_system(group_sys_a, GroupPhase::First)
@@ -806,8 +664,6 @@ mod tests {
         scheduler.organize_systems();
         scheduler.run();
         let log = scheduler.get_resource_ref::<ExecutionLog>().unwrap();
-        // Loop runs: iter 1 (counter 0→1, cond true), iter 2 (counter 1→2, cond true),
-        // iter 3 (counter 2→3, cond false) → stops. 3 ticks total.
         assert_eq!(log.0, vec!["tick", "tick", "tick"]);
         let counter = scheduler.get_resource_ref::<LoopCounter>().unwrap();
         assert_eq!(counter.0, 3);
@@ -904,7 +760,6 @@ mod tests {
         scheduler.add_scheduler_manager();
         scheduler.organize_systems();
         scheduler.run();
-        // Access group_info through the stored system
         let info = scheduler.update_systems[0].0.system.group_info().unwrap();
         assert_eq!(info.inner_systems.len(), 2);
         assert_eq!(info.inner_timings.len(), 2);
@@ -944,7 +799,6 @@ mod tests {
         let mut scheduler = Scheduler::default();
         scheduler.suppress_warnings = true;
         scheduler.add_resource(ExecutionLog(Vec::new()));
-        // Group with label, another system after it
         let group = SystemGroup::new("labeled_group")
             .add_system(group_sys_a, GroupPhase::First)
             .label("my_group");

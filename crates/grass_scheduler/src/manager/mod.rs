@@ -71,31 +71,24 @@ enum NodeProgress {
     Complete,
 }
 
-// ─── Simulation states ────────────────────────────────────────────────────────
-
-/// The currently active simulation state.
-///
-/// Registered as a resource. Read by [`in_state()`] conditions to gate system execution.
-/// Updated automatically by [`apply_state_transitions`] at the end of each step.
+/// Resource holding the active simulation state; updated by [`apply_state_transitions`].
 pub struct CurrentState<S: Clone + PartialEq + 'static>(pub S);
 
-/// The pending next state, applied at the end of the step by [`apply_state_transitions`].
-///
-/// Call [`set()`](NextState::set) from any system to request a state transition.
+/// Resource holding a pending state transition applied by [`apply_state_transitions`].
 pub struct NextState<S: Clone + PartialEq + 'static>(pub Option<S>);
 
 impl<S: Clone + PartialEq + 'static> NextState<S> {
-    /// Requests a transition to the given state at the end of the current step.
+    /// Queues a transition to `state` at the end of the current step.
     pub fn set(&mut self, state: S) {
         self.0 = Some(state);
     }
-    /// Cancels any pending state transition.
+    /// Clears any queued state transition.
     pub fn clear(&mut self) {
         self.0 = None;
     }
 }
 
-/// Named condition struct for `in_state()`.
+/// Run condition returned by [`in_state`].
 pub struct InStateCondition<S: Clone + PartialEq + 'static> {
     target: S,
     cond_name: String,
@@ -139,13 +132,7 @@ impl<S: Clone + PartialEq + 'static> IntoCondition<InStateMarker> for InStateCon
     }
 }
 
-/// Run condition: returns true when the current state equals `target`.
-///
-/// Reads `CurrentState<S>`. Transitions are applied by
-/// [`apply_state_transitions`] and kept in sync with `[[run]]` stages by
-/// [`check_stage_advance`] — both of which `grass_app` wires up via
-/// `StatesPlugin<S>` / `update_cycle`. Register those (or run them manually
-/// at end-of-step) or `CurrentState<S>` never changes.
+/// Run condition returning `true` while `CurrentState<S>` equals `target`.
 pub fn in_state<S: Clone + PartialEq + std::fmt::Debug + 'static>(
     target: S,
 ) -> InStateCondition<S> {
@@ -157,11 +144,7 @@ pub fn in_state<S: Clone + PartialEq + std::fmt::Debug + 'static>(
     }
 }
 
-/// Named condition struct for `on_enter_state()`.
-///
-/// Returns `true` only on the first timestep after transitioning into the target state.
-/// Works regardless of whether the transition was triggered by user code (`next_state.set()`)
-/// or by stage step exhaustion.
+/// Run condition returned by [`on_enter_state`].
 pub struct OnEnterStateCondition<S: Clone + PartialEq + 'static> {
     target: S,
     cond_name: String,
@@ -211,19 +194,7 @@ impl<S: Clone + PartialEq + 'static> IntoCondition<OnEnterStateMarker>
     }
 }
 
-/// Run condition: returns true only on the **first timestep** after entering the target state.
-///
-/// Works for both code-triggered transitions (`next_state.set()`) and automatic
-/// transitions when a stage runs out of steps. Use this for one-shot actions like
-/// deactivating walls, printing messages, or changing parameters at stage boundaries.
-///
-/// # Example
-/// ```rust,ignore
-/// app.add_update_system(
-///     open_gate.run_if(on_enter_state(Phase::Drain)),
-///     ScheduleSet::PostFinalIntegration,
-/// );
-/// ```
+/// Run condition returning `true` only on the first timestep after entering `target`.
 pub fn on_enter_state<S: Clone + PartialEq + std::fmt::Debug + 'static>(
     target: S,
 ) -> OnEnterStateCondition<S> {
@@ -236,8 +207,7 @@ pub fn on_enter_state<S: Clone + PartialEq + std::fmt::Debug + 'static>(
     }
 }
 
-/// System that applies pending state transitions at end of step.
-/// Register via `StatesPlugin<S>` or manually at `PostFinalIntegration`.
+/// Applies any queued [`NextState<S>`] transition to [`CurrentState<S>`].
 pub fn apply_state_transitions<S: Clone + PartialEq + 'static>(
     mut current: ResMut<CurrentState<S>>,
     mut next: ResMut<NextState<S>>,
@@ -247,21 +217,19 @@ pub fn apply_state_transitions<S: Clone + PartialEq + 'static>(
     }
 }
 
-/// Trait for enums that map 1:1 to named `[[run]]` stages.
-///
-/// Derive with `#[derive(StageEnum)]` and `#[stage("name")]` attributes.
+/// Maps enum variants 1:1 to named run stages; derive via `#[derive(StageEnum)]`.
 pub trait StageName: Sized {
-    /// Returns the stage name string for this variant.
+    /// Returns the stage name for this variant.
     fn stage_name(&self) -> &'static str;
     /// Returns all stage names in variant order.
     fn stage_names() -> &'static [&'static str];
     /// Returns the number of stages.
     fn num_stages() -> usize;
-    /// Returns the variant corresponding to stage index `i`, or `None` if out of range.
+    /// Returns the variant for stage index `i`, or `None` if out of range.
     fn from_index(i: usize) -> Option<Self>;
 }
 
-/// Named condition struct for `in_stage()`.
+/// Run condition returned by [`in_stage`].
 pub struct InStageCondition {
     stage: String,
     cond_name: String,
@@ -305,13 +273,7 @@ impl IntoCondition<InStageMarker> for InStageCondition {
     }
 }
 
-/// Run condition: returns true when the current stage name matches.
-///
-/// Reads `SchedulerManager::stage_name`. That field is **only** populated by
-/// the run-stage driver in `grass_app` (`update_cycle` walking the `[[run]]`
-/// config's stages); a bare `Scheduler` leaves it `None`, so `in_stage(..)`
-/// is always `false` unless something sets the stage. See `grass_app`'s
-/// `RunPlugin` / `StatesPlugin`.
+/// Run condition returning `true` while [`SchedulerManager::stage_name`] equals `name`.
 pub fn in_stage(name: &str) -> InStageCondition {
     let cond_name = format!("in_stage({})", name);
     InStageCondition {
@@ -321,9 +283,7 @@ pub fn in_stage(name: &str) -> InStageCondition {
     }
 }
 
-/// Named condition struct for `on_enter_stage()`.
-///
-/// Returns `true` only on the first timestep after entering the named stage.
+/// Run condition returned by [`on_enter_stage`].
 pub struct OnEnterStageCondition {
     stage: String,
     cond_name: String,
@@ -371,18 +331,7 @@ impl IntoCondition<OnEnterStageMarker> for OnEnterStageCondition {
     }
 }
 
-/// Run condition: returns true only on the **first timestep** after entering the named stage.
-///
-/// Works for both code-triggered transitions and automatic transitions when a
-/// stage runs out of steps.
-///
-/// # Example
-/// ```rust,ignore
-/// app.add_update_system(
-///     open_gate.run_if(on_enter_stage("drain")),
-///     ScheduleSet::PostFinalIntegration,
-/// );
-/// ```
+/// Run condition returning `true` only on the first timestep after entering stage `name`.
 pub fn on_enter_stage(name: &str) -> OnEnterStageCondition {
     let cond_name = format!("on_enter_stage({})", name);
     OnEnterStageCondition {
@@ -393,7 +342,7 @@ pub fn on_enter_stage(name: &str) -> OnEnterStageCondition {
     }
 }
 
-/// Named condition struct for `first_stage_only()`.
+/// Run condition returned by [`first_stage_only`].
 pub struct FirstStageOnlyCondition {
     index: usize,
 }
@@ -435,22 +384,12 @@ impl IntoCondition<FirstStageOnlyMarker> for FirstStageOnlyCondition {
     }
 }
 
-/// Run condition: returns true only during the first stage (index == 0).
+/// Run condition returning `true` only during stage index `0`.
 pub fn first_stage_only() -> FirstStageOnlyCondition {
     FirstStageOnlyCondition { index: usize::MAX }
 }
 
-/// System that keeps `CurrentState<S>` in sync with the scheduler stage and
-/// detects user-initiated state transitions to request early stage advancement.
-///
-/// Two responsibilities:
-/// 1. **User transition → advance**: When user code sets `NextState<S>` and
-///    `apply_state_transitions` updates `CurrentState`, this system detects
-///    the change and sets `advance_requested = true` so `update_cycle` skips
-///    remaining steps.
-/// 2. **Stage exhaustion → sync**: When `update_cycle` advances the stage index
-///    because steps ran out, this system sets `CurrentState` to match the new
-///    stage so `in_state()` conditions work correctly.
+/// Synchronizes [`CurrentState<S>`] with [`SchedulerManager::index`] and requests stage advancement on state changes.
 pub fn check_stage_advance<S: StageName + Clone + PartialEq + 'static>(
     mut current: ResMut<CurrentState<S>>,
     mut next: ResMut<NextState<S>>,
@@ -482,68 +421,28 @@ pub fn check_stage_advance<S: StageName + Clone + PartialEq + 'static>(
     }
 }
 
-// ─── Scheduler ────────────────────────────────────────────────────────────────
-
-// ANCHOR: Scheduler
-/// The central scheduler: manages system registration, resource storage, ordering, and
-/// per-step execution.
+/// Central dependency-injection scheduler managing resources, system ordering, and timestep execution.
 ///
-/// # Usage
-///
-/// 1. Create a scheduler with [`Scheduler::default()`].
-/// 2. Register resources with [`add_resource`](Scheduler::add_resource).
-/// 3. Register systems with [`add_setup_system`](Scheduler::add_setup_system) and
-///    [`add_update_system`](Scheduler::add_update_system).
-/// 4. Call [`start`](Scheduler::start) to run the simulation loop.
-///
-/// # Environment Variables
-///
-/// - `SIM_TRACE` — when set, prints each system name to stderr as it executes.
-/// - `SIM_SUPPRESS_WARNINGS` — when set, suppresses schedule validation warnings.
+/// Honors `SIM_TRACE` (stderr system trace) and `SIM_SUPPRESS_WARNINGS` (suppresses schedule warnings).
 pub struct Scheduler {
-    /// Setup systems, run once per stage before the main loop.
     pub(crate) setup_systems: Vec<(StoredSystemEntry, StoredPhase)>,
-    /// Update systems, run every timestep in the main loop.
     pub(crate) update_systems: Vec<(StoredSystemEntry, StoredPhase)>,
-    /// Persistent namespace assignment per `ScheduleSet` enum type. Set by
-    /// [`set_schedule_namespace`](Self::set_schedule_namespace); consulted
-    /// by [`add_setup_system`](Self::add_setup_system) /
-    /// [`add_update_system`](Self::add_update_system) so registrations
-    /// made AFTER a namespace assignment pick up that namespace too.
     pub(crate) phase_namespaces: HashMap<TypeId, u32>,
-    /// Flat resource storage, indexed by position.
+    /// Flat resource storage indexed by registration slot.
     pub resources: Vec<RefCell<Box<dyn Any>>>,
-    /// Maps `TypeId` → index into `resources`.
     pub(crate) resource_index: HashMap<TypeId, usize>,
-    /// Whether to write a DOT file of the schedule after organizing.
     pub(crate) print_schedule: bool,
-    /// Cumulative per-system wall-clock timing (seconds), indexed by update system position.
     pub(crate) system_timings: Vec<f64>,
-    /// Number of timesteps completed (for timing averages).
     pub(crate) timing_steps: usize,
-    /// When true, prints system names to stderr during execution.
     pub(crate) trace: bool,
-    /// When true, suppresses schedule validation warnings.
     pub(crate) suppress_warnings: bool,
-    /// Stage names from `[[run]]` config sections (for multi-stage simulations).
     pub(crate) stage_names: Vec<String>,
-    /// Optional callback that produces domain-specific schedule warnings.
-    /// Receives the list of phase names from registered update systems.
     #[allow(clippy::type_complexity)]
     pub(crate) warning_fn: Option<Box<dyn Fn(&[&str]) -> Vec<String>>>,
-    /// Optional hierarchical schedule. When `Some`, [`run`](Self::run) walks
-    /// the tree (re-iterating `Loop` nodes, dispatching `Phase` nodes to a
-    /// filtered run pass); when `None`, falls back to today's flat
-    /// `(namespace, index)`-sorted run. Set via [`set_schedule`](Self::set_schedule).
     pub(crate) schedule: Option<Schedule>,
-    /// Owned recursive interpreter state for a partially yielded timestep.
     schedule_execution: ExecutionState,
-    /// Cached resource index of the [`CoherenceRegistry`], if one is registered.
-    /// `None` (the default) makes the per-system coherence hooks a no-op, so
-    /// CPU-only runs pay nothing. Resolved in [`organize_systems`](Self::organize_systems).
     pub(crate) coherence_index: Option<usize>,
 }
-// ANCHOR_END: Scheduler
 
 impl Default for Scheduler {
     fn default() -> Self {
@@ -567,10 +466,8 @@ impl Default for Scheduler {
     }
 }
 
-// ANCHOR: SchedulerImpl
 impl Scheduler {
-    /// Number of complete update timesteps executed. Partial progress to an
-    /// exported seam does not increment this counter.
+    /// Returns the number of completed update timesteps (partial progress to an exported seam is not counted).
     pub fn timing_steps(&self) -> usize {
         self.timing_steps
     }
@@ -674,12 +571,7 @@ impl Scheduler {
         self.validate_schedule();
     }
 
-    /// Returns warning strings for suspicious schedule configurations.
-    /// Called at the end of `organize_systems()` to print warnings to stderr.
-    ///
-    /// Delegates to the registered `warning_fn` callback if one has been set
-    /// via [`set_warning_fn`](Self::set_warning_fn). Returns an empty list if
-    /// no callback is registered.
+    /// Returns warnings produced by the registered [`set_warning_fn`](Self::set_warning_fn) callback, if any.
     pub fn schedule_warnings(&self) -> Vec<String> {
         if self.update_systems.is_empty() {
             return Vec::new();
@@ -768,8 +660,7 @@ impl Scheduler {
         self.schedule = Some(sched);
     }
 
-    /// Advances to the next exported seam, or completes the timestep if no
-    /// seam remains. It never crosses an unreported seam.
+    /// Advances execution to the next exported seam, or finishes the timestep if none remain.
     pub fn resume(&mut self) -> ScheduleProgress {
         let mut sched = self
             .schedule
@@ -1029,8 +920,7 @@ impl Scheduler {
         self.schedule_execution = ExecutionState::NotStarted;
     }
 
-    /// Returns `true` if a [`Schedule`] has been installed via
-    /// [`set_schedule`](Self::set_schedule).
+    /// Returns `true` if a [`Schedule`] is installed.
     pub fn has_schedule(&self) -> bool {
         self.schedule.is_some()
     }
@@ -1134,10 +1024,7 @@ impl Scheduler {
         self.update_systems.push((system.into_stored(), phase));
     }
 
-    /// Returns `true` if a system with the same name (== `type_name` of
-    /// the function) has already been registered as an update system.
-    /// Plugins use this to avoid duplicate auto-registration when the
-    /// user has already wired the system manually.
+    /// Returns `true` if an update system with the same type name is already registered.
     pub fn has_update_system<I, S: System + 'static>(
         &self,
         system: impl IntoSystem<I, System = S>,
@@ -1149,23 +1036,10 @@ impl Scheduler {
             .any(|(entry, _)| entry.name == name)
     }
 
-    /// Assigns a namespace to all systems registered under the given [`ScheduleSet`] enum type.
-    ///
-    /// Systems are sorted by `(namespace, index)` during [`organize_systems`](Self::organize_systems).
-    /// Use this to control cross-solver ordering. For example, a coupling plugin might do:
-    ///
-    /// ```rust,ignore
-    /// app.set_schedule_namespace::<CouplingPrePhase>(0);
-    /// app.set_schedule_namespace::<FluidPhase>(1);
-    /// app.set_schedule_namespace::<MaterialPhase>(2);
-    /// app.set_schedule_namespace::<CouplingPostPhase>(3);
-    /// ```
+    /// Assigns `namespace` to all past and future systems registered under [`ScheduleSet`] type `P`.
     pub fn set_schedule_namespace<P: ScheduleSet + 'static>(&mut self, namespace: u32) {
         let target = TypeId::of::<P>();
-        // Persist the assignment so registrations made AFTER this call
-        // also pick up the namespace.
         self.phase_namespaces.insert(target, namespace);
-        // Retroactively update systems registered BEFORE this call.
         for (_, phase) in &mut self.setup_systems {
             if phase.schedule_type_id == target {
                 phase.namespace = namespace;
@@ -1178,7 +1052,7 @@ impl Scheduler {
         }
     }
 
-    /// Removes an update system by its function handle (matching on `type_name`).
+    /// Removes an update system matching the function's type name.
     pub fn remove_update_system<I, S: System + 'static>(
         &mut self,
         system: impl IntoSystem<I, System = S>,
@@ -1199,8 +1073,7 @@ impl Scheduler {
         self.add_resource(SchedulerManager::new());
     }
 
-    /// Inserts or replaces a typed resource. If a resource of type `R` already exists,
-    /// it is overwritten in place.
+    /// Inserts or replaces a typed resource in place.
     pub fn add_resource<R: 'static>(&mut self, res: R) {
         let type_id = TypeId::of::<R>();
         if let Some(&idx) = self.resource_index.get(&type_id) {
@@ -1212,28 +1085,21 @@ impl Scheduler {
         }
     }
 
-    /// Returns a reference to the [`RefCell`]-wrapped resource for the given [`TypeId`],
-    /// or `None` if no resource of that type has been registered.
+    /// Returns the [`RefCell`] slot for `res`, or `None` if unregistered.
     pub fn get_mut_resource(&mut self, res: TypeId) -> Option<&RefCell<Box<dyn Any>>> {
         self.resource_index
             .get(&res)
             .map(|&idx| &self.resources[idx])
     }
 
-    /// Same as [`get_mut_resource`](Self::get_mut_resource) but with shared (`&self`)
-    /// receiver. The returned `&RefCell` is itself mutability-bearing, so this
-    /// is safe — callers borrow_mut on the cell, not on the scheduler.
-    ///
-    /// Used by `grass_multi`'s cross-namespace SystemParams (`Multi` /
-    /// `MultiRes` / `MultiResMut`) to read or write a resource from a
-    /// named sub-App's resource store.
+    /// Returns the [`RefCell`] slot for `res` via shared `&self`, or `None` if unregistered.
     pub fn resource_cell(&self, res: TypeId) -> Option<&RefCell<Box<dyn Any>>> {
         self.resource_index
             .get(&res)
             .map(|&idx| &self.resources[idx])
     }
 
-    /// Returns a shared borrow of resource `R`, or `None` if not registered.
+    /// Returns a shared borrow of resource `R`, or `None` if unregistered.
     pub fn get_resource_ref<R: 'static>(&self) -> Option<std::cell::Ref<'_, R>> {
         self.resource_index.get(&TypeId::of::<R>()).map(|&idx| {
             std::cell::Ref::map(self.resources[idx].borrow(), |b| {
@@ -1243,7 +1109,7 @@ impl Scheduler {
         })
     }
 
-    /// Returns a mutable borrow of resource `R`, or `None` if not registered.
+    /// Returns a mutable borrow of resource `R`, or `None` if unregistered.
     pub fn get_resource_mut<R: 'static>(&self) -> Option<std::cell::RefMut<'_, R>> {
         self.resource_index.get(&TypeId::of::<R>()).map(|&idx| {
             std::cell::RefMut::map(self.resources[idx].borrow_mut(), |b| {
@@ -1253,54 +1119,42 @@ impl Scheduler {
         })
     }
 
-    /// Enables writing a Graphviz DOT file (`schedule.dot`) after organizing systems.
+    /// Enables writing `schedule.dot` after organizing systems.
     pub fn enable_schedule_print(&mut self) {
         self.print_schedule = true;
     }
 
-    /// Sets the stage names for multi-stage simulations (from `[[run]]` config sections).
-    ///
-    /// When set, the DOT output uses per-stage sub-graphs, and conditions like
-    /// [`in_stage()`] and [`first_stage_only()`] can filter systems by stage.
+    /// Sets stage names for multi-stage runs and per-stage DOT output.
     pub fn set_stage_names(&mut self, names: &[&str]) {
         self.stage_names = names.iter().map(|s| s.to_string()).collect();
     }
 
-    /// Registers a callback that produces domain-specific schedule warnings.
-    ///
-    /// The callback receives a slice of phase names (one per registered update system)
-    /// and should return a `Vec<String>` of warning messages. These are printed to
-    /// stderr at the end of [`organize_systems`](Self::organize_systems) unless
-    /// warnings are suppressed.
+    /// Registers a callback that inspects update phase names and returns schedule warning strings.
     pub fn set_warning_fn(&mut self, f: impl Fn(&[&str]) -> Vec<String> + 'static) {
         self.warning_fn = Some(Box::new(f));
     }
 }
 
-// ─── SchedulerState / SchedulerManager ───────────────────────────────────────
-
-/// The lifecycle phase of the scheduler's main loop.
-///
-/// Systems can read and write this via [`SchedulerManager`] to control the simulation lifecycle.
+/// Lifecycle phase of the scheduler's main loop.
 #[derive(Debug, Clone, Copy)]
 pub enum SchedulerState {
-    /// Initial phase: organizing systems and running setup systems.
+    /// Organizing systems and running setup systems.
     Setup,
-    /// Main simulation loop: executing update systems each timestep.
+    /// Running update systems each timestep.
     Run,
-    /// Signals the scheduler to exit the main loop and print timing results.
+    /// Exiting the main loop and printing timing results.
     End,
 }
 
-/// Tracks the current run stage index and scheduler state (Setup/Run/End).
+/// Resource tracking the scheduler lifecycle state and active run stage.
 pub struct SchedulerManager {
-    /// Current lifecycle phase (`Setup`/`Run`/`End`).
+    /// Current lifecycle phase.
     pub state: SchedulerState,
-    /// Index of the current run stage within the `[[run]]` schedule.
+    /// Active run stage index.
     pub index: usize,
-    /// Name of the current stage from `[[run]]` config (if set).
+    /// Active run stage name, if set.
     pub stage_name: Option<String>,
-    /// When true, the scheduler will advance to the next stage at end of step.
+    /// Requests advancing to the next stage at end of step when `true`.
     pub advance_requested: bool,
 }
 
@@ -1316,8 +1170,7 @@ impl Default for SchedulerManager {
 }
 
 impl SchedulerManager {
-    /// Creates a `SchedulerManager` in the initial `Setup` state at stage 0.
-    /// Equivalent to [`SchedulerManager::default`].
+    /// Creates a `SchedulerManager` in `Setup` state at stage `0`.
     pub fn new() -> Self {
         Self::default()
     }
