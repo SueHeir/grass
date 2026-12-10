@@ -1,44 +1,4 @@
-//! TOML config loading for grass apps.
-//!
-//! Plugins are constructed in code (you know your physics before compile);
-//! their *parameters* are seeded from a TOML file at startup. The pattern:
-//!
-//!   1. [`InputPlugin`] parses the CLI, reads the file at `args[1]`, and
-//!      installs a [`Config`] resource holding the parsed `toml::Table`.
-//!   2. Each plugin's `build()` calls [`Config::load::<MyConfig>(app, "my_section")`]
-//!      for optional config, or
-//!      [`Config::load_required::<MyConfig>(app, "my_section")`] for required
-//!      config, to deserialize its `[my_section]` slice and register it as an
-//!      `Res<MyConfig>` for that plugin's systems to read.
-//!   3. Plugins also call [`grass_app::App::add_config_snippet`] so
-//!      `--generate-config` can dump a complete starter file.
-//!
-//! ## Conditional registration
-//!
-//! When a plugin should only register systems if the user opted in via
-//! TOML (e.g. an DIRT-style `[gravity]` body force), the plugin checks
-//! whether its config section exists or has non-default values, and
-//! short-circuits its `build()` if not. The config-reading API supports
-//! this by returning `T::default()` for missing sections.
-//!
-//! Non-optional plugins should instead use [`Config::required_section`] or
-//! [`Config::load_required`] so a missing or misspelled TOML section is reported
-//! as a config error naming the absent section.
-//!
-//! ## CLI surface
-//!
-//! `myapp <config.toml> [--generate-config]`
-//!
-//!   - `<config.toml>` — path to the input file.
-//!   - `--generate-config` — print all registered plugins' config snippets
-//!     and exit before running. The input path can be omitted in this mode.
-//!
-//! ## Programmatic use (tests)
-//!
-//! [`InputPlugin`] short-circuits if a [`Config`] resource is already
-//! registered, so tests can `app.add_resource(Config { table: ... })` and
-//! then `app.add_plugins(InputPlugin)` without the plugin clobbering the
-//! seeded config.
+//! TOML configuration loading, CLI input parsing, and sub-App config slicing.
 
 use std::any::TypeId;
 use std::env;
@@ -48,12 +8,10 @@ use std::path::{Path, PathBuf};
 use grass_app::{App, ConfigDescription, ConfigSnippets, GenerateConfigFlag, Plugin};
 use serde::{Deserialize, Serialize};
 
-// ─── Config resource ────────────────────────────────────────────────────────
-
-/// An actionable config-read error.
+/// Configuration loading and parsing error.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigError {
-    /// The supplied path does not name a TOML file.
+    /// Supplied path does not end with `.toml`.
     InvalidFileExtension {
         /// Path supplied by the caller.
         path: String,
@@ -62,41 +20,40 @@ pub enum ConfigError {
     ReadFile {
         /// File that could not be read.
         path: String,
-        /// The operating-system error.
+        /// Operating-system error message.
         message: String,
     },
     /// Parsing TOML text failed.
     ParseToml {
-        /// Origin of the TOML text (a path, or `"<string>"`).
+        /// Origin of the TOML text (a path or `"<string>"`).
         path: String,
-        /// The TOML parser error.
+        /// TOML parser error message.
         message: String,
     },
-    /// A required `[key]` section was absent from the parsed TOML table.
+    /// Required `[key]` section was absent from the parsed TOML table.
     MissingSection {
-        /// The missing top-level section name, without brackets.
+        /// Missing top-level section name without brackets.
         key: String,
     },
-    /// A required config read was attempted before an App had a [`Config`] resource.
+    /// Required config read was attempted without a [`Config`] resource on `App`.
     MissingConfigResource {
-        /// The required top-level section name, without brackets.
+        /// Required top-level section name without brackets.
         key: String,
     },
-    /// A present `[key]` section failed to deserialize into the requested type.
+    /// Present `[key]` section failed to deserialize into the requested type.
     InvalidSection {
-        /// The top-level section name, without brackets.
+        /// Top-level section name without brackets.
         key: String,
-        /// The TOML deserialization error.
+        /// TOML deserialization error message.
         message: String,
     },
-    /// A present `[[key]]` value was not an array or one of its entries did
-    /// not deserialize into the requested type.
+    /// Present `[[key]]` value was not an array or an entry failed to deserialize.
     InvalidArray {
-        /// The top-level array name, without brackets.
+        /// Top-level array name without brackets.
         key: String,
-        /// The failing entry index, if the value was an array.
+        /// Failing entry index, if the value was an array.
         index: Option<usize>,
-        /// The TOML deserialization error or a shape description.
+        /// TOML deserialization error or shape description.
         message: String,
     },
 }
@@ -152,31 +109,26 @@ impl fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
-/// Wraps a parsed TOML table. Plugins reach into it with [`Self::section`] /
-/// [`Self::required_section`] / [`Self::load`] / [`Self::parse_array`] in
-/// `Plugin::build`.
+/// Parsed top-level TOML configuration table.
 #[derive(Debug)]
 pub struct Config {
-    /// The parsed top-level TOML table backing this config.
+    /// Underlying parsed TOML table.
     pub table: toml::Table,
 }
 
 impl Config {
-    /// Construct from an already-parsed TOML table. Useful in tests:
-    /// `app.add_resource(Config::from_table(my_table))`.
+    /// Wraps an already-parsed TOML table.
     pub fn from_table(table: toml::Table) -> Self {
         Self { table }
     }
 
-    /// Construct from a TOML string. Panics on parse error — meant for
-    /// tests with hardcoded TOML literals. Programmatic callers should use
-    /// [`Self::try_from_str`].
+    /// Parses `toml_str` into a [`Config`]; panics on parse error.
     #[allow(clippy::should_implement_trait)]
     pub fn from_str(toml_str: &str) -> Self {
         Self::try_from_str(toml_str).unwrap_or_else(|error| panic!("Config::from_str: {error}"))
     }
 
-    /// Construct from TOML text without panicking.
+    /// Parses `toml_str` into a [`Config`].
     pub fn try_from_str(toml_str: &str) -> Result<Self, ConfigError> {
         toml::from_str(toml_str)
             .map(Self::from_table)
@@ -186,20 +138,13 @@ impl Config {
             })
     }
 
-    /// Deserialize an optional `[key]` section, returning `T::default()` if
-    /// the section is absent. Panics if deserialization fails (typo / wrong
-    /// type); programmatic callers should use [`Self::try_section`].
-    ///
-    /// Use this for opt-in plugins where omitting `[key]` means "use defaults"
-    /// or "do not register this plugin". Use [`Self::required_section`] for
-    /// plugins whose section must appear in the user's TOML.
+    /// Deserializes optional `[key]`, returning `T::default()` if absent; panics on malformed input.
     pub fn section<T: for<'de> Deserialize<'de> + Default>(&self, key: &str) -> T {
         self.try_section(key)
             .unwrap_or_else(|error| panic!("Config::section: {error}"))
     }
 
-    /// Fallible form of [`Self::section`]. Missing optional sections still
-    /// return `T::default()`; malformed present sections return an error.
+    /// Deserializes optional `[key]`, returning `T::default()` if absent.
     pub fn try_section<T: for<'de> Deserialize<'de> + Default>(
         &self,
         key: &str,
@@ -218,18 +163,13 @@ impl Config {
         }
     }
 
-    /// Deserialize a required `[key]` section.
-    ///
-    /// Missing sections are reported as config errors naming the absent
-    /// section. Use this for non-optional plugins where silently falling back
-    /// to defaults would hide a misspelled or omitted TOML section.
+    /// Deserializes required `[key]`; panics if missing or malformed.
     pub fn required_section<T: for<'de> Deserialize<'de>>(&self, key: &str) -> T {
         self.try_required_section(key)
             .unwrap_or_else(|error| panic!("Config::required_section: {error}"))
     }
 
-    /// Fallible form of [`Self::required_section`], useful for tests and
-    /// callers that want to surface config errors without exiting.
+    /// Deserializes required `[key]`, returning an error if missing or malformed.
     pub fn try_required_section<T: for<'de> Deserialize<'de>>(
         &self,
         key: &str,
@@ -248,13 +188,7 @@ impl Config {
         }
     }
 
-    /// Extract a `[key]` section, register the resulting `T` as an App
-    /// resource, and return it. The standard "configure-after-construct"
-    /// hook: a plugin's `build` calls this to seed its own config from
-    /// the user's TOML.
-    ///
-    /// If no [`Config`] resource is on `app` (e.g. the plugin was added
-    /// before [`InputPlugin`]), `T::default()` is registered.
+    /// Loads optional `[key]` from `app`'s [`Config`] (or `T::default()` if absent), registers it as a resource, and returns it; panics on malformed input.
     pub fn load<T: for<'de> Deserialize<'de> + Default + Clone + 'static>(
         app: &mut App,
         key: &str,
@@ -262,16 +196,12 @@ impl Config {
         Self::try_load(app, key).unwrap_or_else(|error| panic!("Config::load: {error}"))
     }
 
-    /// Loads a section through its typed, declarative description. This keeps
-    /// the TOML key used for parsing and the key used for generated examples
-    /// coupled to the same Rust config type.
+    /// Loads and registers `T` using the section name from [`DescribedConfig::description`].
     pub fn load_described<T: DescribedConfig + Clone + 'static>(app: &mut App) -> T {
         Self::load(app, &T::description().section)
     }
 
-    /// Fallible form of [`Self::load`]. It preserves the optional-section
-    /// behavior: if no `Config` resource or section is present, `T::default()`
-    /// is registered and returned.
+    /// Fallible form of [`Self::load`]; registers and returns `T::default()` if no [`Config`] or section is present.
     pub fn try_load<T: for<'de> Deserialize<'de> + Default + Clone + 'static>(
         app: &mut App,
         key: &str,
@@ -289,12 +219,7 @@ impl Config {
         Ok(value)
     }
 
-    /// Extract a required `[key]` section, register the resulting `T` as an
-    /// App resource, and return it.
-    ///
-    /// Unlike [`Self::load`], this reports a missing section as an error instead
-    /// of registering `T::default()`. Use it for non-optional plugins whose
-    /// config must be present in the input TOML.
+    /// Loads required `[key]` from `app`'s [`Config`], registers it as a resource, and returns it; panics if missing or malformed.
     pub fn load_required<T: for<'de> Deserialize<'de> + Clone + 'static>(
         app: &mut App,
         key: &str,
@@ -323,34 +248,13 @@ impl Config {
         Ok(value)
     }
 
-    /// Build a per-sub-App `Config` from this (parent) Config.
-    ///
-    /// Two compositional models, optionally combined:
-    ///
-    ///   - **Namespace prefix.** `[<name>.section]` keys in the parent
-    ///     become `[section]` in the returned Config. `[a.oscillator]
-    ///     dt = 0.001` in main.toml shows up as `[oscillator] dt = 0.001`
-    ///     to sub-App `a`'s plugins.
-    ///   - **File reference.** `[subapps.<name>] config_path = "..."`
-    ///     points to a separate TOML file. The file's contents become
-    ///     the base for sub-App `<name>`'s Config. Relative paths
-    ///     resolve against `base_dir` (typically the directory the
-    ///     parent's main.toml was loaded from).
-    ///
-    /// When both are present, the file is the base and the inline
-    /// `[<name>.*]` keys are deep-merged on top — useful for per-run
-    /// overrides without editing the per-domain file.
-    ///
-    /// If neither is present, returns a `Config` with an empty table —
-    /// the sub-App's plugins will all see `T::default()` from
-    /// [`Self::section`] / [`Self::load`].
+    /// Slices `[<name>.*]` and optional `[subapps.<name>] config_path` (deep-merged) into a sub-App [`Config`]; panics on file or parse error.
     pub fn for_subapp(&self, name: &str, base_dir: Option<&Path>) -> Self {
         self.try_for_subapp(name, base_dir)
             .unwrap_or_else(|error| panic!("Config::for_subapp: {error}"))
     }
 
-    /// Fallible form of [`Self::for_subapp`]. In particular, errors reading a
-    /// referenced `config_path` are returned to the programmatic caller.
+    /// Fallible form of [`Self::for_subapp`].
     pub fn try_for_subapp(&self, name: &str, base_dir: Option<&Path>) -> Result<Self, ConfigError> {
         let mut base = match self.subapp_config_path(name) {
             Some(path) => {
@@ -381,12 +285,7 @@ impl Config {
             .map(String::from)
     }
 
-    /// Parse a `[[key]]` TOML array into a `Vec<T>`. Returns an empty
-    /// `Vec` if the key is missing. Panics on malformed input; programmatic
-    /// callers should use [`Self::try_parse_array`].
-    ///
-    /// Use for fix-style entries where multiple instances of the same
-    /// "kind" of plugin share a TOML key (`[[addforce]]`, `[[wall]]`, …).
+    /// Deserializes `[[key]]` into a `Vec<T>` (empty if absent); panics on malformed input.
     pub fn parse_array<T: for<'de> Deserialize<'de>>(&self, key: &str) -> Vec<T> {
         self.try_parse_array(key)
             .unwrap_or_else(|error| panic!("Config::parse_array: {error}"))
@@ -422,25 +321,15 @@ impl Config {
     }
 }
 
-/// A Serde-compatible config type that publishes declarative metadata for the
-/// same section it parses. The metadata powers generated TOML examples and
-/// field-reference comments; Serde remains the source of parsing semantics.
-///
-/// It deliberately requires [`Serialize`] as well as [`Deserialize`]: the
-/// `ConfigDescription` derive serializes defaults into TOML, and therefore
-/// cannot truthfully describe a deserialize-only type.
+/// Configuration type that publishes declarative [`ConfigDescription`] metadata for its TOML section.
 pub trait DescribedConfig: for<'de> Deserialize<'de> + Serialize + Default {
-    /// The section and fields represented by this parsing type.
+    /// Returns the section and field metadata for this configuration type.
     fn description() -> ConfigDescription;
 }
 
 /// Symbolic TOML values accepted by a configuration field.
-///
-/// `#[derive(ConfigDescription)]` implements this for configuration structs
-/// (with no symbolic choices) and enums (using their declared variants).
-/// Primitive and container implementations have no symbolic choices.
 pub trait ConfigChoices {
-    /// Declared symbolic values, in source order.
+    /// Returns declared symbolic values in source order.
     fn choices() -> Vec<String>;
 }
 
@@ -528,10 +417,6 @@ mod described_config_tests {
         }
     }
 
-    /// The default serialized by the parsed Rust type is the independent
-    /// oracle here. A new typed field, a changed Rust default, or a removed
-    /// metadata field makes this comparison fail instead of quietly relying on
-    /// Serde's missing-field fallback.
     fn assert_description_matches_typed_default<T: DescribedConfig + serde::Serialize>() {
         let description = T::description();
         let typed: toml::Table = toml::from_str(
@@ -559,10 +444,7 @@ mod described_config_tests {
             .collect();
         let typed_fields: std::collections::BTreeSet<_> =
             typed.keys().map(String::as_str).collect();
-        // `Option::None` is absent from the serialized typed value, but it is
-        // still an advertised optional parser field. Every serialized field
-        // must have an emitted example; metadata may additionally describe
-        // such unset optional fields.
+        // `Option::None` is omitted from serialized defaults but still advertised in metadata.
         assert!(typed_fields.is_subset(&described));
 
         for (name, value) in &typed {
@@ -623,12 +505,6 @@ mod described_config_tests {
         assert!(text.contains("TermOutConfig.every"));
     }
 
-    /// This is deliberately stricter than round-tripping defaults: it checks
-    /// the complete user-visible field contract (names, TOML types,
-    /// requiredness, defaults, docs, and per-field source locations). A
-    /// renamed, added, removed, or retyped Serde field changes the derive
-    /// output and fails this test rather than leaving a parallel descriptor
-    /// quietly stale.
     #[test]
     fn generated_contract_covers_every_builtin_field() {
         fn check<T: DescribedConfig>(expected: &[(&str, &str, bool, Option<&str>)]) {
@@ -709,38 +585,19 @@ mod described_config_tests {
     }
 }
 
-// ─── CLI input ──────────────────────────────────────────────────────────────
-
-/// CLI metadata: the input filename and (optionally) an output directory
-/// resolved from `[output] dir = "..."` in the TOML or the input file's
-/// parent directory. Plugins that need to write output files can
-/// `Res<Input>` to discover where.
+/// CLI input path and resolved output directory resource.
 pub struct Input {
-    /// Path to the input TOML file (typically `args[1]`).
+    /// Path to the input TOML file.
     pub filename: String,
-    /// Resolved output directory, if configured or inferred; `None` otherwise.
+    /// Output directory from `[output] dir` or the input file's parent directory.
     pub output_dir: Option<String>,
 }
 
-// ─── InputPlugin ────────────────────────────────────────────────────────────
-
-/// Parses CLI args, reads `args[1]` as a TOML file, and installs a
-/// [`Config`] + [`Input`] on the App. Skip with `--generate-config` to
-/// install an empty `Config` and a [`GenerateConfigFlag`] (so plugins
-/// emit their snippets via `App::add_config_snippet`
-/// and the App exits before running).
-///
-/// **CLI surface:** `myapp <config.toml> [--generate-config]`
-///
-/// **Programmatic use:** if a [`Config`] resource is already present on
-/// the App when this plugin runs `build`, CLI parsing is skipped — tests
-/// can seed `Config` with `Config::from_str(...)` and then add this
-/// plugin without it clobbering the seeded value.
+/// Parses CLI args (`<config.toml>` or `--generate-config`) and installs [`Config`] and [`Input`]; skipped if [`Config`] is already present.
 pub struct InputPlugin;
 
 impl Plugin for InputPlugin {
     fn build(&self, app: &mut App) {
-        // Programmatic seed wins.
         if app.get_resource_ref::<Config>().is_some() {
             return;
         }
@@ -766,8 +623,6 @@ impl Plugin for InputPlugin {
         let table =
             try_load_toml(&input_file).unwrap_or_else(|error| report_cli_config_error(&error));
 
-        // Output directory: prefer [output] dir from config, else the
-        // input file's parent.
         let output_dir = table
             .get("output")
             .and_then(|v| v.as_table())
@@ -789,53 +644,16 @@ impl Plugin for InputPlugin {
     }
 }
 
-// ─── Sub-App registration with auto-sliced Config ──────────────────────────
-
-/// Extension trait on [`App`] adding a one-call helper for registering
-/// a sub-App pre-seeded with its [`Config`] slice from the parent's
-/// main TOML.
-///
-/// `parent.add_subapp_with_config("dem", |app| { ... })` is equivalent
-/// to:
-///
-/// ```rust,ignore
-/// let input_dir = parent.get_resource_ref::<Input>()
-///     .and_then(|i| Path::new(&i.filename).parent().map(|p| p.to_path_buf()));
-/// let main_cfg = parent.get_resource_ref::<Config>()
-///     .map(|c| Config::from_table(c.table.clone()))
-///     .unwrap_or_else(|| Config::from_str(""));
-/// let slice = main_cfg.for_subapp("dem", input_dir.as_deref());
-/// let mut sub = App::new();
-/// sub.add_resource(slice);
-/// /* user closure registers plugins on `sub` */
-/// parent.add_subapp("dem", sub);
-/// ```
-///
-/// The closure receives the in-progress sub-App with its `Config`
-/// already seeded from the `[dem.*]` slice (and optional `[subapps.dem]
-/// config_path`). Anything the closure adds — plugins, resources,
-/// systems — runs against that pre-seeded `Config`.
+/// Extension methods on [`App`] for registering sub-Apps with pre-sliced [`Config`] resources.
 pub trait MultiIoExt {
-    /// Fallibly adds a named sub-App whose `Config` is pre-seeded from this
-    /// App's `[<name>.*]` slice (and optional `config_path`) before `build`
-    /// runs.
-    ///
-    /// Returns [`ConfigError`] when the referenced config file cannot be read
-    /// or parsed. The build closure is not called when constructing that
-    /// slice fails, so programmatic callers can report a startup diagnostic
-    /// without panicking.
+    /// Registers sub-App `name` with a [`Config`] sliced from `[<name>.*]` and optional `config_path` before running `build`.
     fn try_add_subapp_with_config<F: FnOnce(&mut App)>(
         &mut self,
         name: &str,
         build: F,
     ) -> Result<&mut Self, ConfigError>;
 
-    /// Adds a named sub-App whose `Config` is pre-seeded from this App's
-    /// `[<name>.*]` slice (and optional `config_path`) before `build` runs.
-    ///
-    /// This compatibility convenience wrapper panics if a referenced config
-    /// file cannot be read or parsed. Programmatic callers should use
-    /// [`Self::try_add_subapp_with_config`].
+    /// Registers sub-App `name` with a pre-sliced [`Config`]; panics if a referenced config file cannot be read or parsed.
     fn add_subapp_with_config<F: FnOnce(&mut App)>(&mut self, name: &str, build: F) -> &mut Self;
 }
 
@@ -854,12 +672,7 @@ impl MultiIoExt for App {
             .unwrap_or_else(|| Config::from_str(""));
         let slice = main_cfg.try_for_subapp(name, input_dir.as_deref())?;
 
-        // Seed `Input` on the sub-App so plugins that resolve relative
-        // output paths (DIRT's print/dump systems, `grass_io::DumpPlugin`)
-        // see the slice's `[output] dir`. Without this each example would
-        // need a `seed_subapp_input(app)` helper that re-implemented this
-        // lookup. The build closure can still overwrite the Input
-        // resource if it wants something different.
+        // Seed `Input` so sub-App plugins resolve relative paths against the slice's `[output] dir`.
         let sub_output_dir = slice
             .table
             .get("output")
@@ -876,9 +689,7 @@ impl MultiIoExt for App {
         });
         build(&mut sub);
 
-        // A generated parent config must be directly usable for the same
-        // namespaced sub-app setup.  Re-home each child table beneath its
-        // sub-app key while preserving all generated comments and values.
+        // Re-home child config snippets under `[<name>.*]` so `--generate-config` matches sub-App layout.
         let generated = sub
             .get_resource_ref::<ConfigSnippets>()
             .map(|snippets| snippets.snippets.clone())
@@ -928,10 +739,7 @@ fn namespace_generated_table(namespace: &str, snippet: String) -> String {
     namespaced
 }
 
-/// Recursive merge — for each key in `overrides`, if both sides have a
-/// table at that key, recurse; otherwise overwrite. Used by
-/// [`Config::for_subapp`] to apply inline overrides on top of a
-/// `config_path`-loaded base.
+/// Recursively merges `overrides` into `base`, recursing into nested tables and overwriting other values.
 pub fn deep_merge(base: &mut toml::Table, overrides: &toml::Table) {
     for (key, override_val) in overrides {
         match (base.get_mut(key), override_val) {
@@ -945,15 +753,12 @@ pub fn deep_merge(base: &mut toml::Table, overrides: &toml::Table) {
     }
 }
 
-/// Read and parse a TOML file.
-///
-/// This compatibility convenience wrapper panics on failure. Library callers
-/// that need to handle startup errors should use [`try_load_toml`].
+/// Reads and parses a `.toml` file; panics on I/O, extension, or parse error.
 pub fn load_toml(path: &str) -> toml::Table {
     try_load_toml(path).unwrap_or_else(|error| panic!("load_toml: {error}"))
 }
 
-/// Read and parse a TOML file without printing or terminating the process.
+/// Reads and parses a `.toml` file.
 pub fn try_load_toml(path: &str) -> Result<toml::Table, ConfigError> {
     if !path.ends_with(".toml") {
         return Err(ConfigError::InvalidFileExtension {
@@ -970,15 +775,10 @@ pub fn try_load_toml(path: &str) -> Result<toml::Table, ConfigError> {
     })
 }
 
-/// Render an input error at the executable boundary, then select the CLI exit
-/// code. This is deliberately private to [`InputPlugin`]; reusable config APIs
-/// return [`ConfigError`] instead.
 fn report_cli_config_error(error: &ConfigError) -> ! {
     eprintln!("Error: {error}");
     std::process::exit(1);
 }
-
-// ─── Tests ──────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
@@ -1155,7 +955,6 @@ mod tests {
         let k: Knobs = Config::load(&mut app, "knobs");
         assert_eq!(k.steps, 42);
 
-        // Resource is installed on the app:
         let read = app.get_resource_ref::<Knobs>().expect("Knobs registered");
         assert_eq!(read.steps, 42);
     }
@@ -1193,7 +992,6 @@ mod tests {
         assert_eq!(k_b.steps, 200);
         assert_eq!(k_b.dt, 5e-4);
 
-        // Sibling [clock] shouldn't leak into a/b:
         assert!(a.table.get("clock").is_none());
     }
 
@@ -1246,7 +1044,6 @@ mod tests {
         ));
         let dem = main.for_subapp("dem", None);
         let k: Knobs = dem.section("knobs");
-        // `steps` from file, `dt` overridden inline:
         assert_eq!(k.steps, 50);
         assert_eq!(k.dt, 5e-4);
 

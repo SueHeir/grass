@@ -1,32 +1,4 @@
-//! [`SimClock`] — `step` / `time` accumulator that everything periodic
-//! gates against.
-//!
-//! Add [`SimClockPlugin`] to install the resource. Add [`advance_step`]
-//! as a system in whichever phase you want the counter to tick (typically
-//! one per outer iter, late in the schedule). Wire your domain's `time`
-//! advance manually — the dt source is application-specific and the
-//! framework can't guess which resource owns it.
-//!
-//! ```rust,ignore
-//! app.add_plugins(SimClockPlugin);
-//! app.add_update_system(advance_step, MyPhase::EndOfIter);
-//! app.add_update_system(
-//!     |mut clock: ResMut<SimClock>, dt: Res<MyDtSource>| {
-//!         clock.time += dt.0;
-//!     },
-//!     MyPhase::EndOfIter,
-//! );
-//! ```
-//!
-//! Use [`every_n_steps`] as a `.run_if(...)` predicate to gate periodic
-//! work (thermo prints, dump writes, status logs):
-//!
-//! ```rust,ignore
-//! app.add_update_system(
-//!     dump_state.run_if(every_n_steps(100)),
-//!     MyPhase::Output,
-//! );
-//! ```
+//! Simulation step/time clock and periodic step-gating predicate.
 
 use grass_app::{App, ConfigDescription, Plugin};
 use grass_derive::ConfigDescription as DeriveConfigDescription;
@@ -35,23 +7,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Config, DescribedConfig};
 
-// ─── Resource ───────────────────────────────────────────────────────────────
-
-/// Simulation step + time accumulator. `step` ticks once per outer iter
-/// (when [`advance_step`] runs); `time` is whatever your dt-source
-/// system has accumulated.
+/// Simulation step counter and accumulated time.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SimClock {
-    /// Outer-iteration counter; incremented once per step by `advance_step`.
+    /// Outer-iteration step counter incremented by [`advance_step`].
     pub step: u64,
-    /// Accumulated simulation time, in whatever units the dt source uses.
+    /// Accumulated simulation time.
     pub time: f64,
 }
 
-// ─── Config ─────────────────────────────────────────────────────────────────
-
-/// `[clock]` section of the input TOML — optional starting values for
-/// restart scenarios. Both default to zero.
+/// Configuration for the `[clock]` TOML section.
 #[derive(Debug, Default, Clone, Deserialize, Serialize, DeriveConfigDescription)]
 #[serde(deny_unknown_fields)]
 #[config_description(
@@ -59,19 +24,15 @@ pub struct SimClock {
     narrative = "Simulation step + time accumulator. Set non-zero values to resume a saved state."
 )]
 pub struct ClockConfig {
-    /// Starting step count. Default: 0.
+    /// Starting step count (default `0`).
     #[serde(default)]
     pub start_step: u64,
-    /// Starting simulated time (in whatever units the app uses). Default: 0.0.
+    /// Starting simulated time (default `0.0`).
     #[serde(default)]
     pub start_time: f64,
 }
 
-// ─── Plugin ─────────────────────────────────────────────────────────────────
-
-/// Installs [`SimClock`] on the App, optionally seeded from a `[clock]`
-/// TOML section. Does **not** register [`advance_step`] — the user
-/// places it in whichever phase they want the counter to tick.
+/// Installs [`SimClock`] seeded from `[clock]`; does not register [`advance_step`].
 pub struct SimClockPlugin;
 
 impl Plugin for SimClockPlugin {
@@ -92,22 +53,15 @@ impl Plugin for SimClockPlugin {
     }
 }
 
-// ─── Systems / helpers ──────────────────────────────────────────────────────
-
-/// System: `clock.step += 1`. Add to whichever phase should tick the
-/// counter (typically once per outer iter).
+/// Increments [`SimClock::step`] by one.
 pub fn advance_step(mut clock: ResMut<SimClock>) {
     clock.step += 1;
 }
 
-/// `.run_if()` predicate: fires every `n` steps (i.e. when
-/// `clock.step % n == 0`). Returns `false` if `n == 0` so the gate can
-/// be statically disabled.
+/// Condition that returns `true` when `clock.step % n == 0` (always `false` when `n == 0`).
 pub fn every_n_steps(n: u64) -> impl Fn(Res<SimClock>) -> bool + Send + Sync + 'static {
     move |clock: Res<SimClock>| n > 0 && clock.step.is_multiple_of(n)
 }
-
-// ─── Tests ──────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {

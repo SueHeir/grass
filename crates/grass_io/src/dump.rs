@@ -1,35 +1,4 @@
-//! [`DumpPlugin`] — periodic file output, LAMMPS-style.
-//!
-//! Each iter, a user system fills [`DumpBuffer::payload`] with whatever
-//! bytes should be written this frame (JSON, CSV, raw binary — caller
-//! decides). Every `interval` steps the plugin resolves a per-frame path
-//! from a template, creates parent dirs, and writes the bytes through a
-//! pluggable [`DumpFormat`].
-//!
-//! ## Setup
-//!
-//! ```rust,ignore
-//! app.add_plugins(DumpPlugin::new(RawFrameWriter));
-//!
-//! fn build_dump(state: Res<MyState>, mut buf: ResMut<DumpBuffer>) {
-//!     buf.payload = serde_json::to_vec(&*state).unwrap();
-//! }
-//! app.add_update_system(build_dump, DumpSchedule::Build);
-//! ```
-//!
-//! ## TOML
-//!
-//! ```toml
-//! [dump]
-//! interval = 100
-//! path_template = "frame_{step:06}.json"
-//! ```
-//!
-//! Relative paths are resolved against `Input.output_dir` (if present),
-//! else against the current working directory. `interval = 0` disables
-//! the dump entirely. `{step}` and `{step:0N}` placeholders expand to
-//! the current step (zero-padded if requested); `{time}` expands to the
-//! current sim time.
+//! Periodic per-frame file output plugin.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -41,18 +10,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{every_n_steps, Config, DescribedConfig, Input, SimClock, SimClockPlugin};
 
-/// Schedule namespace for [`DumpSchedule`]. Between [`crate::TERM_OUT_NAMESPACE`]
-/// and [`crate::RUN_NAMESPACE`] so dump runs after term_out's print
-/// but before the run-end check.
+/// Schedule namespace for [`DumpSchedule`] (runs after [`crate::TERM_OUT_NAMESPACE`] and before [`crate::RUN_NAMESPACE`]).
 pub const DUMP_NAMESPACE: u32 = 200;
 
-// ─── DumpFormat trait + concrete RawFrameWriter ─────────────────────────────
-
-/// How payload bytes turn into a file frame on disk. Most users want
-/// [`RawFrameWriter`] (writes bytes verbatim — JSON / CSV / binary all
-/// work) but custom impls can wrap headers, compress, etc.
+/// Writes one serialized frame payload to disk.
 pub trait DumpFormat: Send + Sync + 'static {
-    /// Writes one payload frame to `path` for the given `step` / `time`.
+    /// Writes `payload` to `path` for the given `step` and `time`.
     fn write_frame(
         &mut self,
         path: &Path,
@@ -62,8 +25,7 @@ pub trait DumpFormat: Send + Sync + 'static {
     ) -> std::io::Result<()>;
 }
 
-/// Default [`DumpFormat`]: write `payload` to `path` verbatim. Caller
-/// decides what those bytes are (JSON, CSV, binary, …).
+/// [`DumpFormat`] that writes `payload` bytes verbatim, creating parent directories.
 pub struct RawFrameWriter;
 
 impl DumpFormat for RawFrameWriter {
@@ -83,32 +45,26 @@ impl DumpFormat for RawFrameWriter {
     }
 }
 
-// ─── Buffer resource ────────────────────────────────────────────────────────
-
-/// User systems fill `payload` in [`DumpSchedule::Build`]; the plugin's
-/// write system reads it in [`DumpSchedule::Write`].
+/// Frame payload buffer filled in [`DumpSchedule::Build`] and written in [`DumpSchedule::Write`].
 #[derive(Default)]
 pub struct DumpBuffer {
-    /// Frame bytes filled during `DumpSchedule::Build`, flushed in `Write`.
+    /// Raw frame bytes to write.
     pub payload: Vec<u8>,
 }
-
-// ─── Config ─────────────────────────────────────────────────────────────────
 
 fn default_path_template() -> String {
     "frame_{step:06}.bin".to_string()
 }
 
-/// `[dump]` section.
+/// Configuration for the `[dump]` TOML section.
 #[derive(Debug, Clone, Deserialize, Serialize, DeriveConfigDescription)]
 #[serde(deny_unknown_fields)]
 #[config_description(section = "dump", narrative = "Periodic per-frame file output.")]
 pub struct DumpConfig {
-    /// Write a frame every N steps. 0 disables.
+    /// Write a frame every N steps (`0` disables dumps).
     #[serde(default)]
     pub interval: u64,
-    /// Per-frame path. `{step}` / `{step:0N}` / `{time}` expand at
-    /// write time. Relative paths resolve against `Input.output_dir`.
+    /// Path template supporting `{step}`, `{step:0N}`, and `{time}`; relative paths resolve against `Input::output_dir`.
     #[serde(default = "default_path_template")]
     pub path_template: String,
 }
@@ -122,32 +78,23 @@ impl Default for DumpConfig {
     }
 }
 
-// ─── Schedule ───────────────────────────────────────────────────────────────
-
-/// User fills the buffer in `Build`; plugin writes in `Write`.
+/// Schedule sets for [`DumpPlugin`].
 #[derive(Debug, Clone, Copy, ScheduleSet)]
 pub enum DumpSchedule {
-    /// User systems fill [`DumpBuffer::payload`] here.
+    /// User systems populate [`DumpBuffer::payload`] here.
     Build,
-    /// The plugin writes the buffered payload to disk here.
+    /// Writes the buffered payload to disk here.
     Write,
 }
 
-// ─── Plugin ─────────────────────────────────────────────────────────────────
-
-/// Periodic file output. Generic over [`DumpFormat`] so users can pick
-/// JSON / CSV / VTP / custom binary at construction time.
-///
-/// Depends on [`SimClockPlugin`] (auto-installed).
+/// Installs [`DumpBuffer`] (and [`SimClockPlugin`] if absent) and writes frames via `F`.
 pub struct DumpPlugin<F: DumpFormat> {
-    /// `Plugin: Send + Sync`, and `Plugin::build` takes `&self`, so we
-    /// stash the format in a `Mutex<Option<F>>` and `take()` it out
-    /// during `build`. Build is called exactly once per plugin instance.
+    // `Plugin::build` takes `&self`, so ownership of `F` is moved out once during build.
     format: Mutex<Option<F>>,
 }
 
 impl<F: DumpFormat> DumpPlugin<F> {
-    /// Creates a plugin that writes frames using `format`.
+    /// Creates a dump plugin backed by `format`.
     pub fn new(format: F) -> Self {
         Self {
             format: Mutex::new(Some(format)),
@@ -203,13 +150,9 @@ impl<F: DumpFormat> Plugin for DumpPlugin<F> {
     }
 }
 
-/// Resource holding the live `DumpFormat` instance the write system
-/// dispatches to.
 struct DumpWriter<F: DumpFormat> {
     format: F,
 }
-
-// ─── Systems ────────────────────────────────────────────────────────────────
 
 fn write_dump<F: DumpFormat>(
     clock: Res<SimClock>,
@@ -232,7 +175,6 @@ fn write_dump<F: DumpFormat>(
     }
 }
 
-/// Replace `{step}`, `{step:0N}`, and `{time}` in a template.
 fn resolve_path(template: &str, step: u64, time: f64) -> PathBuf {
     let mut out = String::with_capacity(template.len() + 16);
     let mut s = template;
@@ -273,8 +215,6 @@ fn parse_spec(spec: &str, step: u64, time: f64) -> Option<String> {
         None
     }
 }
-
-// ─── Tests ──────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
@@ -338,9 +278,7 @@ mod tests {
     #[test]
     fn plugin_no_writer_when_disabled() {
         let mut app = App::new();
-        // No [dump] section -> interval = 0 -> writer not registered.
         app.add_plugins(DumpPlugin::default());
-        // DumpConfig still installed (with default interval=0):
         let cfg = app
             .get_resource_ref::<DumpConfig>()
             .expect("DumpConfig present");
