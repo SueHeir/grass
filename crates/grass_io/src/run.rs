@@ -1,25 +1,4 @@
-//! Multi-stage [`RunPlugin`] — drives a simulation through one or more
-//! `[run]` (single table) or `[[run]]` (array of tables) blocks read
-//! from the input TOML.
-//!
-//! Each stage defines its own step count, optional `name`, optional
-//! per-stage `dt`, an opt-in `skip` flag, an opt-in `save_at_end`
-//! marker, and an arbitrary `#[serde(flatten)] overrides: toml::Table`
-//! catch-all for codebase-specific knobs (a DEM `thermo` interval,
-//! a CFD `cfl` number, etc.). The catch-all is also deep-merged with
-//! the global config to produce [`StageOverrides`] — a per-stage
-//! merged table that any plugin can deserialize sections from with
-//! [`StageOverrides::section`].
-//!
-//! ```rust,ignore
-//! app.add_plugins(InputPlugin);
-//! app.add_plugins(RunPlugin);
-//! ```
-//!
-//! `RunPlugin` auto-installs [`SimClockPlugin`] (so `SimClock.step`
-//! is a synchronized global counter), and registers
-//! [`advance_step`] + [`update_cycle`] in [`RunSchedule::Cycle`]
-//! (namespace 1000, sorts after user phases that default to 0).
+//! Multi-stage run driver and stage-override merging.
 
 use std::any::TypeId;
 use std::fmt;
@@ -36,38 +15,31 @@ use crate::clock::SimClock;
 use crate::config::{deep_merge, Config, DescribedConfig};
 use crate::{advance_step, SimClockPlugin};
 
-/// Schedule namespace `RunSchedule` sorts at — high enough that it
-/// always runs AFTER user phase enums (which default to namespace 0).
+/// Schedule namespace for [`RunSchedule`] (runs after solver and observability phases).
 pub const RUN_NAMESPACE: u32 = 1000;
 
-/// Type-level label for the run driver's cycle-counter update system.
+/// Type-level label for [`update_cycle`].
 pub struct UpdateCycleSystem;
 
 impl SystemLabel for UpdateCycleSystem {
     const NAME: &'static str = "update_cycle";
 }
 
-/// Stable scheduler key for [`update_cycle`].
-///
-/// Systems that must run before the run driver advances its cycle counters can
-/// order against this key without repeating its string label.
+/// Scheduler key for [`update_cycle`].
 pub const UPDATE_CYCLE: SystemKey<UpdateCycleSystem> = SystemKey::new();
 
-/// Schedule sets owned by the run driver.
+/// Schedule sets owned by [`RunPlugin`].
 #[derive(Debug, Clone, Copy, ScheduleSet)]
 pub enum RunSchedule {
-    /// `RunPlugin` registers `update_cycle` here.
+    /// Runs [`advance_step`] and [`update_cycle`].
     Cycle,
 }
-
-// ─── StageConfig / RunConfig ────────────────────────────────────────────────
 
 fn default_steps() -> u32 {
     1000
 }
 
-/// Per-stage settings: step count, optional name/dt, plus an arbitrary
-/// `overrides` catch-all for codebase-specific keys.
+/// Settings for one `[run]` / `[[run]]` stage.
 #[derive(Serialize, Deserialize, Clone, Debug, DeriveConfigDescription)]
 #[config_description(
     section = "run",
@@ -75,29 +47,22 @@ fn default_steps() -> u32 {
     array_table
 )]
 pub struct StageConfig {
-    /// Optional human-readable stage name. Used by [`StageNames`]
-    /// validation when a `StageEnum` is wired.
+    /// Optional stage name matched against [`StageNames`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Number of timesteps to run in this stage.
     #[serde(default = "default_steps")]
     pub steps: u32,
-    /// Per-stage timestep size (0.0 = use whatever the user/integrator
-    /// already set).
+    /// Per-stage timestep size (`0.0` leaves the integrator default unchanged).
     #[serde(default)]
     pub dt: f64,
-    /// Skip this stage entirely (advance immediately on entry).
+    /// Skip this stage immediately on entry.
     #[serde(default)]
     pub skip: bool,
-    /// Codebase-defined "write final dump/restart at stage end" hint.
-    /// Plugins decide what to do with it.
+    /// Hint requesting a final dump or checkpoint at stage end.
     #[serde(default)]
     pub save_at_end: bool,
-    /// Catch-all for any TOML keys not matched by an explicit field.
-    /// Codebase-specific knobs (e.g. a DEM `thermo` interval) live
-    /// here and consumers read them via `stage.overrides.get("...")`
-    /// or by deserializing an own struct from the merged
-    /// [`StageOverrides`].
+    /// Extra TOML keys deep-merged into [`StageOverrides`] for this stage.
     #[serde(flatten)]
     pub overrides: toml::Table,
 }
@@ -115,27 +80,25 @@ impl Default for StageConfig {
     }
 }
 
-/// All run stages. `[run]` (single table) yields one stage; `[[run]]`
-/// (array of tables) yields N.
+/// Ordered run stages parsed from `[run]` or `[[run]]`.
 #[derive(Clone, Debug)]
 pub struct RunConfig {
-    /// The ordered stages parsed from `[run]` / `[[run]]`.
+    /// Configured stages in execution order.
     pub stages: Vec<StageConfig>,
 }
 
 impl RunConfig {
-    /// Returns the stage at `index`, clamped to the last stage.
+    /// Returns the stage at `index`, clamped to the last stage; panics if `stages` is empty.
     pub fn current_stage(&self, index: usize) -> &StageConfig {
         assert!(!self.stages.is_empty(), "RunConfig has no stages");
         &self.stages[index.min(self.stages.len() - 1)]
     }
-    /// Number of configured stages.
+    /// Returns the number of configured stages.
     pub fn num_stages(&self) -> usize {
         self.stages.len()
     }
 
-    /// Construct a [`RunConfig`] from a [`Config`]. Handles both
-    /// `[run]` (single table) and `[[run]]` (array of tables) syntax.
+    /// Parses `[run]` or `[[run]]` from `config`, exiting on malformed `[[run]]` entries.
     pub fn from_config(config: &Config) -> Self {
         match config.table.get("run") {
             Some(toml::Value::Array(arr)) => {
@@ -185,14 +148,13 @@ impl Default for RunConfig {
     }
 }
 
-/// Mutable state tracking cycle counts per stage and total. Maintained
-/// by [`update_cycle`].
+/// Per-stage and total cycle counters maintained by [`update_cycle`].
 pub struct RunState {
-    /// Total cycles executed across all stages so far.
+    /// Total cycles executed across all stages.
     pub total_cycle: usize,
     /// Cycles executed in each stage, indexed by stage.
     pub cycle_count: Vec<u32>,
-    /// Cycles still remaining in each stage, indexed by stage.
+    /// Target cycle count for each stage, indexed by stage.
     pub cycle_remaining: Vec<u32>,
 }
 
@@ -203,7 +165,7 @@ impl Default for RunState {
 }
 
 impl RunState {
-    /// Creates a `RunState` with zeroed counters and empty per-stage vectors.
+    /// Creates a `RunState` with zeroed counters.
     pub fn new() -> Self {
         Self {
             total_cycle: 0,
@@ -213,15 +175,13 @@ impl RunState {
     }
 }
 
-/// Merged config table for the current stage: the global TOML deep-
-/// merged with the current stage's `overrides` catch-all. Plugins read
-/// stage-aware config via [`StageOverrides::section`].
+/// Global config table deep-merged with the active stage's `overrides`.
 pub struct StageOverrides {
-    /// The stage-merged TOML table (global config deep-merged with the stage `overrides`).
+    /// Merged TOML table for the active stage.
     pub table: toml::Table,
 }
 
-/// Error returned when a present [`StageOverrides`] section cannot be parsed.
+/// Error returned when a present [`StageOverrides`] section fails to deserialize.
 #[derive(Debug)]
 pub struct StageOverrideSectionError {
     key: String,
@@ -229,7 +189,7 @@ pub struct StageOverrideSectionError {
 }
 
 impl StageOverrideSectionError {
-    /// TOML section key that failed to deserialize.
+    /// Section key that failed to deserialize.
     pub fn key(&self) -> &str {
         &self.key
     }
@@ -257,10 +217,7 @@ impl std::error::Error for StageOverrideSectionError {
 }
 
 impl StageOverrides {
-    /// Fallibly deserializes the `[key]` section from the merged table.
-    ///
-    /// Returns `Ok(None)` when the section is absent, and `Err` when the
-    /// section is present but cannot be parsed as `T`.
+    /// Deserializes `[key]` from the merged table, returning `Ok(None)` if absent.
     pub fn try_section<T: serde::de::DeserializeOwned>(
         &self,
         key: &str,
@@ -276,9 +233,7 @@ impl StageOverrides {
         }
     }
 
-    /// Deserializes the `[key]` section from the merged table, or `T::default()`
-    /// if it is absent. Prints an actionable error and exits if a present
-    /// section cannot be parsed.
+    /// Deserializes `[key]` from the merged table, returning `T::default()` if absent and exiting on parse error.
     pub fn section<T: serde::de::DeserializeOwned + Default>(&self, key: &str) -> T {
         match self.try_section(key) {
             Ok(Some(value)) => value,
@@ -304,35 +259,17 @@ impl StageOverrides {
         }
     }
 
-    /// Deserializes the `[key]` section from the merged table, returning
-    /// `T::default()` when the section is absent or malformed.
-    ///
-    /// This preserves the old fully-silent convenience behavior for callers
-    /// that deliberately want best-effort reads. Prefer [`Self::try_section`]
-    /// or [`Self::section`] for user-facing config.
+    /// Deserializes `[key]` from the merged table, returning `T::default()` if absent or malformed.
     pub fn section_or_default<T: serde::de::DeserializeOwned + Default>(&self, key: &str) -> T {
         self.try_section(key).ok().flatten().unwrap_or_default()
     }
 }
 
-/// Pluggable list of `(section_key, description)` pairs. Sections in
-/// this list are read only during the first stage; if a later
-/// `[[run]]` block overrides one of them, [`set_stage_name`] emits a
-/// warning. Default: empty (no warnings).
-///
-/// Codebases populate this in their bootstrap, e.g.:
-///
-/// ```rust,ignore
-/// app.add_resource(FirstStageOnlyConfigs(vec![
-///     ("lattice".into(), "lattice insertion".into()),
-///     ("comm".into(),    "communicator setup".into()),
-/// ]));
-/// ```
+/// `(section_key, description)` pairs that emit a warning when overridden after stage 0.
 #[derive(Default)]
 pub struct FirstStageOnlyConfigs(pub Vec<(String, String)>);
 
-/// Structured error returned when TOML `[[run]]` stages do not match the
-/// [`StageNames`] registered by `StageAdvancePlugin`.
+/// Error returned when TOML `[[run]]` stages do not match [`StageNames`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StageValidationError {
     /// The number of TOML stages differs from the number of `StageEnum` variants.
@@ -398,21 +335,7 @@ impl fmt::Display for StageValidationError {
 
 impl std::error::Error for StageValidationError {}
 
-// ─── RunPlugin ──────────────────────────────────────────────────────────────
-
-/// Reads `[run]` / `[[run]]` from `Config`, installs [`RunConfig`],
-/// [`RunState`], [`StageOverrides`], and the per-iter cycle update.
-///
-/// Auto-installs:
-///   - [`SimClockPlugin`] if not already present.
-///   - [`advance_step`] in [`RunSchedule::Cycle`] (skipped if user
-///     pre-registered it).
-///   - [`update_cycle`] in [`RunSchedule::Cycle`], labelled
-///     [`UPDATE_CYCLE`] so other systems can `.before(UPDATE_CYCLE)`.
-///
-/// If [`StageNames`] is registered (i.e. a `StageAdvancePlugin` is in
-/// use), [`validate_stages`] is also wired in `ScheduleSetupSet::PreSetup`
-/// guarded by [`first_stage_only`].
+/// Installs [`RunConfig`], [`RunState`], [`StageOverrides`], [`SimClockPlugin`] (if absent), and stage/cycle systems.
 pub struct RunPlugin;
 
 impl Plugin for RunPlugin {
@@ -471,8 +394,6 @@ impl Plugin for RunPlugin {
     }
 }
 
-// ─── Systems ────────────────────────────────────────────────────────────────
-
 /// Copies the active stage name into [`SchedulerManager`] and merges stage overrides.
 pub fn set_stage_name(
     run_config: Res<RunConfig>,
@@ -512,8 +433,7 @@ pub fn set_stage_name(
     stage_overrides.table = merged;
 }
 
-/// Setup system: initialize per-stage cycle counters and print a
-/// run-start banner.
+/// Initializes per-stage cycle counters and prints a run-start banner.
 pub fn run_read_input(
     config: Res<RunConfig>,
     scheduler_manager: Res<SchedulerManager>,
@@ -546,9 +466,7 @@ pub fn run_read_input(
     run_state.cycle_remaining.push(stage.steps);
 }
 
-/// Update system: increment cycle counters, advance to the next stage
-/// when steps are exhausted (or [`SchedulerManager::advance_requested`]
-/// is set), and end the App after the final stage completes.
+/// Increments cycle counters, advances stages on completion or [`SchedulerManager::advance_requested`], and ends after the last stage.
 pub fn update_cycle(
     mut run_state: ResMut<RunState>,
     mut scheduler_manager: ResMut<SchedulerManager>,
@@ -560,9 +478,7 @@ pub fn update_cycle(
         return;
     };
 
-    // Skipped stage (remaining == 0): advance immediately without
-    // running physics. Clear advance_requested in case another system
-    // set it during the ghost iteration that runs first.
+    // Clear advance_requested in case a system set it during the ghost iteration before skip.
     if remaining == 0 {
         scheduler_manager.advance_requested = false;
         scheduler_manager.index += 1;
@@ -589,8 +505,7 @@ pub fn update_cycle(
     }
 }
 
-/// Fallible validation that the count and order of TOML `[[run]]` stages match
-/// the `StageEnum` variants registered through [`StageNames`].
+/// Validates that TOML `[[run]]` stage count and names match [`StageNames`].
 pub fn try_validate_stages(
     run_config: &RunConfig,
     stage_names: &StageNames,
@@ -688,8 +603,6 @@ mod tests {
             "#,
         ));
         app.add_plugins(RunPlugin);
-        // Force App through the fallible-setup lifecycle used by downstream
-        // input plugins. Every later run stage must still receive setup.
         app.add_fallible_setup_system(
             "fallible-input",
             |_app: &mut App| Ok(()),
