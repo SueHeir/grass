@@ -4,6 +4,9 @@
 
 [![crates.io](https://img.shields.io/crates/v/grass_app.svg)](https://crates.io/crates/grass_app)
 [![docs.rs](https://docs.rs/grass_app/badge.svg)](https://docs.rs/grass_app)
+[![CI](https://github.com/SueHeir/grass/actions/workflows/ci.yml/badge.svg)](https://github.com/SueHeir/grass/actions/workflows/ci.yml)
+[![Lean 4 Proofs](https://github.com/SueHeir/grass/actions/workflows/lean.yml/badge.svg)](https://github.com/SueHeir/grass/actions/workflows/lean.yml)
+[![Miri](https://github.com/SueHeir/grass/actions/workflows/miri.yml/badge.svg)](https://github.com/SueHeir/grass/actions/workflows/miri.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
 <!-- disclaimer-banner -->
@@ -142,6 +145,33 @@ See [`examples/oscillator_mpmd`](examples/oscillator_mpmd/README.md) and [`examp
 
 ---
 
+## Formally Verified Core
+
+Unit tests can check 4 ranks, a couple of nested coupling seams, and a handful of test graphs—but they can't exhaustively rule out subtle deadlocks, tag wraparound bugs, or skipped phases at scale. To back up the architecture, GRASS pairs **170 machine-checked Lean 4 theorems** (zero `sorry`, standard Lean axioms only) with **Miri** memory-safety checks on the Rust implementation:
+
+- **Unbounded protocol guarantees (Lean 4).** The proofs in [`proof/`](proof/README.md) hold for *any* graph size `n`, *any* rank count `P ≥ 1`, *arbitrary* schedule nesting depth, *unbounded* host/device traces, and *all* tag wraparound rounds `r → ∞`.
+- **Actual Rust memory safety (Miri).** Unlike Lean, Miri executes the real Rust code under both Stacked Borrows and Tree Borrows—checking `Res`/`ResMut`/`Local<T>`, `MultiRes`/`MultiResMut` aliasing and drop order, panic unwinding, and `CoherenceRegistry` transitions with zero UB.
+- **Executable specs in CI.** Both [`lean.yml`](.github/workflows/lean.yml) and [`miri.yml`](.github/workflows/miri.yml) run in CI alongside live multi-rank OpenMPI integration tests ([`ci.yml`](.github/workflows/ci.yml)).
+
+| Lean 4 Module | Rust Anchor | What It Proves |
+|---|---|---|
+| [`TopoSort.lean`](proof/GrassProof/TopoSort.lean) | `grass_scheduler/src/param/mod.rs` | Kahn FIFO topological sort soundness, permutation, cycle-detection iff, deterministic registration-order tie-breaking |
+| [`Schedule.lean`](proof/GrassProof/Schedule.lean) | `grass_scheduler/src/{schedule,manager}/mod.rs` | Exported-seam resumption equivalence across arbitrary nesting, cursor progress, loop termination, and single-solver scheduling universality |
+| [`Coherence.lean`](proof/GrassProof/Coherence.lean) | `grass_scheduler/src/coherence.rs` | 3-state host/device coherence safety over unbounded traces, dirty-flag exactness, skipped-conditional & self-managed invariance |
+| [`RoutedExchange.lean`](proof/GrassProof/RoutedExchange.lean) | `grass_multi/src/routed_exchange.rs` | NBX deadlock freedom & termination, wraparound tag non-aliasing (`round % M`, `M ≥ 2`), root-bridge oracle equivalence, and lockstep failure agreement |
+| [`Placement.lean`](proof/GrassProof/Placement.lean) | `grass_multi/src/{multi,runner,port}.rs` | `Local SubApps ≡ Split P-rank MPI` trajectory equivalence and multi-solver coupling universality (Lie–Trotter, Strang, `m:n` multi-rate, Picard/Aitken rollback) |
+
+**Verify it yourself:**
+
+```console
+cd proof && lake build
+cargo +nightly miri test -p grass_scheduler -p grass_app -p grass_io -p grass_multi
+```
+
+> **Scope note:** The Lean 4 proofs verify formal specifications modeled directly on GRASS's Rust algorithms—not automatic extraction from `rustc` output. OpenMPI's C FFI is verified by multi-rank integration tests rather than Miri, and verifying the scheduler/coupler says nothing about the numerical accuracy of a specific physics model built on top.
+
+---
+
 ## Pick Your Starting Point
 
 - **Just want to see it run?**
@@ -165,8 +195,8 @@ See [`examples/oscillator_mpmd`](examples/oscillator_mpmd/README.md) and [`examp
 - **Looking for particles or meshes ready to go?**
   - Particle storage, neighbor lists, & MPI halos → **[SOIL](https://github.com/SueHeir/soil)** (and DEM physics in **[DIRT](https://github.com/SueHeir/dirt)**)
   - Mesh & grid substrate → **[FIELD](https://github.com/SueHeir/field)**
-- **Want to verify every example yourself?**
-  - Browse [`examples/VALIDATION.md`](examples/VALIDATION.md) for the full list of runnable validation suites and comparison plots.
+- **Want to verify every example and proof yourself?**
+  - Browse [`examples/VALIDATION.md`](examples/VALIDATION.md) for runnable validation suites and comparison plots, and [`proof/README.md`](proof/README.md) for the Lean 4 proof suite.
 
 ---
 
