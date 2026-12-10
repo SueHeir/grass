@@ -229,10 +229,7 @@ pub fn derive_config_description(input: TokenStream) -> TokenStream {
                         ));
                     }
                     field_name = meta.value()?.parse::<syn::LitStr>()?.value();
-                } else if !meta.path.is_ident("default") && !meta.input.is_empty() {
-                    // Consume other Serde value attributes (for example
-                    // skip_serializing_if), which do not change parser keys
-                    // or default values represented by this description.
+                } else if !meta.path.is_ident("default") && meta.input.peek(syn::Token![=]) {
                     let _ = meta.value()?.parse::<syn::Expr>()?;
                 }
                 Ok(())
@@ -439,6 +436,14 @@ pub fn derive_stage_enum(input: TokenStream) -> TokenStream {
     let mut stage_names = Vec::new();
 
     for variant in variants {
+        if !matches!(variant.fields, Fields::Unit) {
+            return syn::Error::new_spanned(
+                variant,
+                "StageEnum only supports unit enum variants",
+            )
+            .to_compile_error()
+            .into();
+        }
         let ident = &variant.ident;
 
         let stage_attr = variant.attrs.iter().find(|a| a.path().is_ident("stage"));
@@ -576,6 +581,14 @@ fn derive_for_enum(
     let mut match_name_arms = Vec::new();
 
     for (index, variant) in variants.iter().enumerate() {
+        if !matches!(variant.fields, Fields::Unit) {
+            return syn::Error::new_spanned(
+                variant,
+                "ScheduleSet only supports unit enum variants",
+            )
+            .to_compile_error()
+            .into();
+        }
         let ident = &variant.ident;
         let index_val = index as u32;
         let variant_name = ident.to_string();

@@ -29,6 +29,8 @@
 //! coupling code should use `try_send` / `try_recv` so disconnects can be
 //! reported with sub-App, pump phase, and direction context.
 
+#[cfg(feature = "mpi")]
+use std::collections::VecDeque;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Mutex;
 use std::{any, fmt};
@@ -216,7 +218,7 @@ impl Transport for LocalTransport {
 pub struct MpiInterCommTransport {
     world: mpi::topology::SimpleCommunicator,
     peer_rank: i32,
-    pending: Mutex<Option<Vec<u8>>>,
+    pending: Mutex<VecDeque<Vec<u8>>>,
 }
 
 // SAFETY: rsmpi's SimpleCommunicator is `!Send`/`!Sync` because it wraps
@@ -240,7 +242,7 @@ impl MpiInterCommTransport {
         Self {
             world,
             peer_rank,
-            pending: Mutex::new(None),
+            pending: Mutex::new(VecDeque::new()),
         }
     }
 }
@@ -252,21 +254,13 @@ impl Transport for MpiInterCommTransport {
     }
 
     fn try_send(&self, payload: &[u8]) -> Result<(), TransportError> {
-        let mut pending = self.pending.lock().unwrap();
-        if pending.is_some() {
-            return Err(TransportError::new(
-                self.transport_name(),
-                TransportOperation::Send,
-                "send called twice before recv completed the previous exchange",
-            ));
-        }
-        *pending = Some(payload.to_vec());
+        self.pending.lock().unwrap().push_back(payload.to_vec());
         Ok(())
     }
 
     fn try_recv(&self) -> Result<Vec<u8>, TransportError> {
         use mpi::topology::Communicator;
-        let payload = self.pending.lock().unwrap().take().ok_or_else(|| {
+        let payload = self.pending.lock().unwrap().pop_front().ok_or_else(|| {
             TransportError::new(
                 self.transport_name(),
                 TransportOperation::Recv,

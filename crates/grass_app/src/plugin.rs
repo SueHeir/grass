@@ -544,6 +544,7 @@ pub(crate) mod sealed {
 
     pub struct PluginMarker;
     pub struct PluginGroupMarker;
+    pub struct PluginTupleMarker<M>(std::marker::PhantomData<M>);
 
     impl<P: Plugin> Plugins<PluginMarker> for P {
         fn try_add_to_app(self, app: &mut App) -> Result<(), AppError> {
@@ -567,4 +568,32 @@ pub(crate) mod sealed {
             self.build().finish(app);
         }
     }
+
+    macro_rules! impl_plugins_tuple {
+        ($(($param:ident, $marker:ident, $idx:tt)),+) => {
+            impl<$($param, $marker),+> Plugins<PluginTupleMarker<($($marker,)+)>> for ($($param,)+)
+            where
+                $($param: Plugins<$marker>),+
+            {
+                fn try_add_to_app(self, app: &mut App) -> Result<(), AppError> {
+                    $(self.$idx.try_add_to_app(app)?;)+
+                    Ok(())
+                }
+
+                #[track_caller]
+                fn add_to_app(self, app: &mut App) {
+                    $(self.$idx.add_to_app(app);)+
+                }
+            }
+        };
+    }
+
+    impl_plugins_tuple!((P0, M0, 0));
+    impl_plugins_tuple!((P0, M0, 0), (P1, M1, 1));
+    impl_plugins_tuple!((P0, M0, 0), (P1, M1, 1), (P2, M2, 2));
+    impl_plugins_tuple!((P0, M0, 0), (P1, M1, 1), (P2, M2, 2), (P3, M3, 3));
+    impl_plugins_tuple!((P0, M0, 0), (P1, M1, 1), (P2, M2, 2), (P3, M3, 3), (P4, M4, 4));
+    impl_plugins_tuple!((P0, M0, 0), (P1, M1, 1), (P2, M2, 2), (P3, M3, 3), (P4, M4, 4), (P5, M5, 5));
+    impl_plugins_tuple!((P0, M0, 0), (P1, M1, 1), (P2, M2, 2), (P3, M3, 3), (P4, M4, 4), (P5, M5, 5), (P6, M6, 6));
+    impl_plugins_tuple!((P0, M0, 0), (P1, M1, 1), (P2, M2, 2), (P3, M3, 3), (P4, M4, 4), (P5, M5, 5), (P6, M6, 6), (P7, M7, 7));
 }

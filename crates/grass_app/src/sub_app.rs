@@ -177,9 +177,14 @@ impl SubApp {
         self.scheduler.get_mut_resource(res)
     }
 
-    /// Returns a borrowed reference to a resource of type `R`, or `None` if absent.
+    /// Returns a shared borrow of resource `R`, or `None` if absent.
     pub fn get_resource_ref<R: 'static>(&self) -> Option<std::cell::Ref<'_, R>> {
         self.scheduler.get_resource_ref::<R>()
+    }
+
+    /// Returns a mutable borrow of resource `R`, or `None` if absent.
+    pub fn get_resource_mut<R: 'static>(&self) -> Option<std::cell::RefMut<'_, R>> {
+        self.scheduler.get_resource_mut::<R>()
     }
 
     /// Removes an update system by its concrete type.

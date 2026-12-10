@@ -91,9 +91,18 @@ impl CoherenceRegistry {
         }
     }
 
-    /// Register a mirror triggered by access to `trigger_type`. `trigger_index` is
-    /// resolved later by [`resolve_indices`](Self::resolve_indices).
+    /// Registers or replaces the mirror triggered by `trigger_type`.
     pub fn register(&mut self, trigger_type: TypeId, bridge: Box<dyn MirrorBridge>) {
+        if let Some(existing) = self
+            .mirrors
+            .iter_mut()
+            .find(|m| m.trigger_type == trigger_type)
+        {
+            existing.bridge = bridge;
+            existing.state = MirrorState::Coherent;
+            existing.trigger_index = usize::MAX;
+            return;
+        }
         self.mirrors.push(MirrorEntry {
             trigger_type,
             trigger_index: usize::MAX,

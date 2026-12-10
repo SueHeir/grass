@@ -47,21 +47,7 @@ impl Default for StepResult {
     }
 }
 
-/// A self-contained physics subsystem driven by the multi-physics orchestrator.
-///
-/// Implementors expose:
-/// - **Identity** (`name`) for accessor lookups in couplers.
-/// - **Lifecycle** (`prepare` once, then repeated `step` until `is_done`,
-///   then `cleanup`).
-/// - **Resource access** (`resource_cell`) so cross-physics couplers can read
-///   and write internal state.
-/// - **Optional time / stability hooks** ([`time`](Self::time),
-///   [`max_stable_dt`](Self::max_stable_dt), [`set_dt`](Self::set_dt)) that
-///   adaptive strategies *will* use. Default implementations return `None`
-///   / no-op, signalling "I don't expose this — treat me as fixed-rate".
-///   **Reserved — not yet consumed:** no code in `grass_multi` currently
-///   calls these three; they define the interface an adaptive-dt
-///   orchestrator will read once one exists.
+/// Uniform interface for a steppable physics subsystem managed by [`SubApps`](crate::SubApps).
 pub trait Physics: 'static {
     /// Stable identifier (e.g. `"cfd"`, `"dem"`) used for accessor lookups.
     fn name(&self) -> &str;
@@ -105,39 +91,10 @@ pub trait Physics: 'static {
     /// track values changed locally since their last successful send.
     fn mark_resource_written(&self, _ty: TypeId) {}
 
-    /// Mutable access to the underlying local [`App`], when this physics is
-    /// backed by one. Remote physics return `None`.
-    ///
-    /// This hook exists so a parent-level coupling plugin can install the
-    /// adapter resources and systems required at a seam without either solver
-    /// having to know about its eventual coupling partner. Configuration must
-    /// happen before the sub-App is prepared.
+    /// Mutable access to the underlying local [`App`], or `None` for remote mirrors.
     fn local_app_mut(&mut self) -> Option<&mut App> {
         None
     }
-
-    /// Current physical time of this subsystem (seconds), if it tracks
-    /// one. Default: `None` — subsystem doesn't expose a clock.
-    ///
-    /// **Reserved — not yet consumed by this crate.**
-    fn time(&self) -> Option<f64> {
-        None
-    }
-
-    /// Largest stable timestep this subsystem can take *right now* given
-    /// its current state (CFL bound, contact-time bound, etc.). Default:
-    /// `None` — subsystem is fixed-rate or doesn't report stability.
-    ///
-    /// **Reserved — not yet consumed by this crate.**
-    fn max_stable_dt(&self) -> Option<f64> {
-        None
-    }
-
-    /// Externally-imposed timestep. Default: no-op — subsystem ignores
-    /// external dt.
-    ///
-    /// **Reserved — not yet consumed by this crate.**
-    fn set_dt(&mut self, _dt: f64) {}
 }
 
 /// Wraps a [`grass_app::App`] as a [`Physics`]. Each physics owns its own

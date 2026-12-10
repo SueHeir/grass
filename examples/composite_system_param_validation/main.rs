@@ -5,7 +5,6 @@
 use grass_scheduler::prelude::*;
 use std::any::{Any, TypeId};
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 #[derive(Clone, Copy, Debug)]
@@ -38,9 +37,9 @@ impl SystemParam for CheckedContract<'_> {
     fn retrieve<'r>(
         resources: &'r [RefCell<Box<dyn Any>>],
         index: usize,
-        locals: *mut HashMap<TypeId, Box<dyn Any>>,
+        local: &'r RefCell<Option<Box<dyn Any>>>,
     ) -> Self::Item<'r> {
-        CheckedContract(Res::<Contract>::retrieve(resources, index, locals))
+        CheckedContract(Res::<Contract>::retrieve(resources, index, local))
     }
 
     fn resource_type_id() -> Option<(TypeId, &'static str)> {

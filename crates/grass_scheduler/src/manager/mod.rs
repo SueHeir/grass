@@ -1,9 +1,8 @@
 //! Scheduler runtime, lifecycle manager, and state/stage run conditions.
 
 use crate::{
-    coherence, schedule, CoherenceRegistry, Condition, IntoCondition, IntoScheduledSystem,
-    IntoSystem, Local, OnMax, ResMut, Schedule, ScheduleNode, ScheduleSet, StoredPhase,
-    StoredSystemEntry, System,
+    schedule, CoherenceRegistry, Condition, IntoCondition, IntoScheduledSystem, IntoSystem, Local,
+    OnMax, ResMut, Schedule, ScheduleNode, ScheduleSet, StoredPhase, StoredSystemEntry, System,
 };
 use std::any::{Any, TypeId};
 use std::cell::RefCell;
@@ -19,35 +18,6 @@ pub enum ScheduleProgress {
     /// The timestep finished; the next resume starts a fresh timestep.
     Complete,
 }
-
-/// Failure to advance to a requested exported seam.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ScheduleSeamError {
-    /// No hierarchical schedule is installed.
-    NoSchedule,
-    /// The seam is absent or has already been passed in this timestep.
-    NotReachable {
-        /// Requested seam marker type name.
-        seam: &'static str,
-        /// Whether this timestep has already yielded at an earlier seam.
-        timestep_in_progress: bool,
-    },
-}
-
-impl std::fmt::Display for ScheduleSeamError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NoSchedule => f.write_str("cannot yield: no hierarchical Schedule is installed"),
-            Self::NotReachable { seam, timestep_in_progress } => write!(
-                f,
-                "exported schedule seam `{seam}` is not reachable{}; it is absent or was already passed",
-                if *timestep_in_progress { " in the current timestep" } else { "" }
-            ),
-        }
-    }
-}
-
-impl std::error::Error for ScheduleSeamError {}
 
 fn validate_exported_seams(root: &ScheduleNode) {
     fn visit(node: &ScheduleNode, seen: &mut std::collections::HashSet<&'static str>) {
@@ -143,7 +113,11 @@ impl<S: Clone + PartialEq + 'static> Condition for InStateCondition<S> {
             .expect("in_state: CurrentState<S> resource type mismatch");
         current.0 == self.target
     }
-    fn prepare(&mut self, index: &HashMap<TypeId, usize>) -> Vec<String> {
+    fn prepare(
+        &mut self,
+        index: &HashMap<TypeId, usize>,
+        _resources: &[RefCell<Box<dyn Any>>],
+    ) -> Vec<String> {
         let tid = TypeId::of::<CurrentState<S>>();
         match index.get(&tid) {
             Some(&idx) => {
@@ -209,7 +183,11 @@ impl<S: Clone + PartialEq + 'static> Condition for OnEnterStateCondition<S> {
         self.was_active = is_active;
         just_entered
     }
-    fn prepare(&mut self, index: &HashMap<TypeId, usize>) -> Vec<String> {
+    fn prepare(
+        &mut self,
+        index: &HashMap<TypeId, usize>,
+        _resources: &[RefCell<Box<dyn Any>>],
+    ) -> Vec<String> {
         let tid = TypeId::of::<CurrentState<S>>();
         match index.get(&tid) {
             Some(&idx) => {
@@ -301,7 +279,11 @@ impl Condition for InStageCondition {
             .expect("in_stage: SchedulerManager resource type mismatch");
         sm.stage_name.as_deref() == Some(self.stage.as_str())
     }
-    fn prepare(&mut self, index: &HashMap<TypeId, usize>) -> Vec<String> {
+    fn prepare(
+        &mut self,
+        index: &HashMap<TypeId, usize>,
+        _resources: &[RefCell<Box<dyn Any>>],
+    ) -> Vec<String> {
         let tid = TypeId::of::<SchedulerManager>();
         match index.get(&tid) {
             Some(&idx) => {
@@ -363,7 +345,11 @@ impl Condition for OnEnterStageCondition {
         self.was_active = is_active;
         just_entered
     }
-    fn prepare(&mut self, index: &HashMap<TypeId, usize>) -> Vec<String> {
+    fn prepare(
+        &mut self,
+        index: &HashMap<TypeId, usize>,
+        _resources: &[RefCell<Box<dyn Any>>],
+    ) -> Vec<String> {
         let tid = TypeId::of::<SchedulerManager>();
         match index.get(&tid) {
             Some(&idx) => {
@@ -423,7 +409,11 @@ impl Condition for FirstStageOnlyCondition {
             .expect("first_stage_only: SchedulerManager resource type mismatch");
         sm.index == 0
     }
-    fn prepare(&mut self, index: &HashMap<TypeId, usize>) -> Vec<String> {
+    fn prepare(
+        &mut self,
+        index: &HashMap<TypeId, usize>,
+        _resources: &[RefCell<Box<dyn Any>>],
+    ) -> Vec<String> {
         let tid = TypeId::of::<SchedulerManager>();
         match index.get(&tid) {
             Some(&idx) => {
@@ -468,27 +458,24 @@ pub fn check_stage_advance<S: StageName + Clone + PartialEq + 'static>(
     mut prev: Local<Option<S>>,
     mut prev_index: Local<Option<usize>>,
 ) {
-    // ── Detect stage-index changes (steps exhausted) and sync state ──
     let idx = sm.index;
     if prev_index.as_ref() != Some(&idx) {
         if prev_index.is_some() {
-            // Stage index advanced — sync CurrentState to match
             if let Some(target) = S::from_index(idx) {
                 if current.0 != target {
                     current.0 = target.clone();
-                    next.clear(); // cancel any stale pending transition
-                                  // Update prev so we don't misinterpret this as a user transition
+                    next.clear();
                     *prev = Some(target);
                 }
             }
+        } else if let Some(initial) = S::from_index(idx) {
+            *prev = Some(initial);
         }
         *prev_index = Some(idx);
     }
 
-    // ── Detect user-initiated state transitions → request advance ──
     if prev.as_ref() != Some(&current.0) {
         if prev.is_some() {
-            // State changed by user code — request advance to next stage
             sm.advance_requested = true;
         }
         *prev = Some(current.0.clone());
@@ -558,8 +545,6 @@ pub struct Scheduler {
 }
 // ANCHOR_END: Scheduler
 
-// Scheduler::default() is manually implemented because it appears in the book's ANCHOR blocks.
-#[allow(clippy::derivable_impls)]
 impl Default for Scheduler {
     fn default() -> Self {
         Scheduler {
@@ -590,39 +575,12 @@ impl Scheduler {
         self.timing_steps
     }
 
-    /// Sorts all registered systems by [`ScheduleSet`] phase, topologically sorts within
-    /// each phase, resolves resource indices, and validates the schedule.
-    ///
-    /// # Panics
-    ///
-    /// - If any non-optional system parameter references a resource that hasn't been registered.
-    /// - If a `requires_label` constraint references a label not present in its [`ScheduleSet`].
-    /// - If a cycle is detected in `before`/`after` ordering constraints.
-    pub fn organize_systems(&mut self) {
-        self.setup_systems
-            .sort_by_key(|(_, phase)| phase.sort_key());
-        self.update_systems
-            .sort_by_key(|(_, phase)| phase.sort_key());
-
-        // Topo sort within each phase group (same sort_key = same group)
-        let all = std::mem::take(&mut self.update_systems);
-        if all.is_empty() {
-            // Still prepare setup systems
-            let mut errors: Vec<String> = Vec::new();
-            for (entry, _) in &mut self.setup_systems {
-                for missing in entry.system.prepare(&self.resource_index, &self.resources) {
-                    errors.push(format!(
-                        "  System \"{}\" requires `{}`",
-                        entry.name, missing
-                    ));
-                }
-            }
-            if !errors.is_empty() {
-                panic!("Schedule validation errors:\n{}", errors.join("\n"));
-            }
-            return;
-        }
-
+    fn sort_and_validate_phase_groups(
+        systems: &mut Vec<(StoredSystemEntry, StoredPhase)>,
+        errors: &mut Vec<String>,
+    ) {
+        systems.sort_by_key(|(_, phase)| phase.sort_key());
+        let all = std::mem::take(systems);
         let mut groups: Vec<Vec<(StoredSystemEntry, StoredPhase)>> = Vec::new();
         for entry in all {
             let key = entry.1.sort_key();
@@ -635,10 +593,7 @@ impl Scheduler {
             groups.push(vec![entry]);
         }
 
-        let mut errors: Vec<String> = Vec::new();
         for mut group in groups {
-            // Validate explicit labels before sorting. `before`/`after` remain
-            // optional edges, while `requires` is the opt-in hard dependency.
             let mut explicit_labels: HashMap<&str, &str> = HashMap::new();
             for (entry, phase) in &group {
                 if let Some(label) = entry.label.as_deref() {
@@ -654,7 +609,6 @@ impl Scheduler {
                 }
             }
 
-            // Validate required targets: every target must exist in this group.
             let mut known_labels: Vec<&str> = Vec::new();
             for (entry, _) in &group {
                 known_labels.push(&entry.name);
@@ -674,11 +628,16 @@ impl Scheduler {
             }
 
             topo_sort_group(&mut group);
-
-            self.update_systems.extend(group);
+            systems.extend(group);
         }
+    }
 
-        // Prepare all systems with cached resource indices, collecting missing resource errors
+    /// Sorts systems by phase and constraints, resolves resource indices, and validates the schedule.
+    pub fn organize_systems(&mut self) {
+        let mut errors: Vec<String> = Vec::new();
+        Self::sort_and_validate_phase_groups(&mut self.setup_systems, &mut errors);
+        Self::sort_and_validate_phase_groups(&mut self.update_systems, &mut errors);
+
         for (entry, _) in &mut self.setup_systems {
             for missing in entry.system.prepare(&self.resource_index, &self.resources) {
                 errors.push(format!(
@@ -699,8 +658,6 @@ impl Scheduler {
             panic!("Schedule validation errors:\n{}", errors.join("\n"));
         }
 
-        // Coherence (coherence_plan.md): cache the CoherenceRegistry slot and
-        // resolve each mirror's trigger index. Absent → the run-loop hooks no-op.
         self.coherence_index = self
             .resource_index
             .get(&TypeId::of::<CoherenceRegistry>())
@@ -713,10 +670,7 @@ impl Scheduler {
                 .resolve_indices(&self.resource_index);
         }
 
-        // Initialize index-based timing vector
         self.system_timings = vec![0.0; self.update_systems.len()];
-
-        // Emit non-blocking warnings for suspicious schedule configurations
         self.validate_schedule();
     }
 
@@ -752,20 +706,15 @@ impl Scheduler {
         }
     }
 
-    /// Runs all setup systems in order. Called once per stage before the run loop.
+    /// Runs all setup systems in order.
     pub fn setup(&mut self) {
+        let coh = self.coherence_index;
         for (entry, _) in self.setup_systems.iter_mut() {
-            entry.system.run(&self.resources);
+            entry.system.run_with_coherence(&self.resources, coh);
         }
     }
 
-    /// Executes one timestep: runs all update systems in order, recording per-system timing.
-    ///
-    /// If a [`Schedule`] has been installed via [`set_schedule`](Self::set_schedule), this
-    /// walks the tree (re-iterating `Loop` nodes, dispatching `Phase` nodes to a
-    /// namespace-filtered pass). Otherwise it falls back to the flat
-    /// `(namespace, index)`-sorted run that's been the default since 0.x —
-    /// so existing schedules behave identically without opting in.
+    /// Executes one timestep using the installed [`Schedule`], or flat phase order if none is set.
     pub fn run(&mut self) {
         if self.schedule.is_some() {
             self.run_with_schedule();
@@ -774,40 +723,31 @@ impl Scheduler {
         }
     }
 
-    /// The flat, sorted-by-`(namespace, index)` run loop. Public accessor for
-    /// the no-schedule path; use [`run`](Self::run) unless you want to bypass
-    /// any installed [`Schedule`].
-    pub fn run_flat(&mut self) {
+    fn run_update_entry(&mut self, idx: usize) {
         let coh = self.coherence_index;
-        for (idx, (entry, phase)) in self.update_systems.iter_mut().enumerate() {
-            if self.trace {
-                eprintln!(
-                    "[step {}] {}: {}",
-                    self.timing_steps,
-                    phase.phase_name(),
-                    entry.name
-                );
-            }
-            if let Some(ci) = coh {
-                coherence::ensure_coherent(
-                    &self.resources,
-                    ci,
-                    entry.system.accesses(),
-                    &entry.name,
-                );
-            }
-            let t0 = std::time::Instant::now();
-            entry.system.run(&self.resources);
-            self.system_timings[idx] += t0.elapsed().as_secs_f64();
-            if let Some(ci) = coh {
-                coherence::mark_writes(&self.resources, ci, entry.system.accesses());
-            }
+        let (entry, phase) = &mut self.update_systems[idx];
+        if self.trace {
+            eprintln!(
+                "[step {}] {}: {}",
+                self.timing_steps,
+                phase.phase_name(),
+                entry.name
+            );
+        }
+        let t0 = std::time::Instant::now();
+        entry.system.run_with_coherence(&self.resources, coh);
+        self.system_timings[idx] += t0.elapsed().as_secs_f64();
+    }
+
+    /// Executes one flat `(namespace, index)`-sorted pass over all update systems.
+    pub fn run_flat(&mut self) {
+        for idx in 0..self.update_systems.len() {
+            self.run_update_entry(idx);
         }
         self.timing_steps += 1;
     }
 
-    /// Run one timestep following the installed [`Schedule`]. Panics if no
-    /// schedule has been set; prefer [`run`](Self::run) which falls back.
+    /// Executes one timestep following the installed [`Schedule`].
     pub fn run_with_schedule(&mut self) {
         let mut sched = self
             .schedule
@@ -821,7 +761,9 @@ impl Scheduler {
             self.schedule_execution,
             ExecutionState::NotStarted
         ));
-        self.run_node(&mut sched.root);
+        let mut state = ExecutionState::NotStarted;
+        let progress = self.advance_node(&mut sched.root, &mut state);
+        debug_assert!(matches!(progress, NodeProgress::Complete));
         self.timing_steps += 1;
         self.schedule = Some(sched);
     }
@@ -910,9 +852,10 @@ impl Scheduler {
                     unreachable!("invalid Branch execution state")
                 };
                 if !*evaluated {
+                    let coh = self.coherence_index;
                     *selected = arms
                         .iter_mut()
-                        .position(|(cond, _)| cond.evaluate(&self.resources));
+                        .position(|(cond, _)| cond.evaluate_with_coherence(&self.resources, coh));
                     *evaluated = true;
                 }
                 let Some(index) = *selected else {
@@ -982,7 +925,7 @@ impl Scheduler {
                     }
                     *iterations += 1;
                     **child = ExecutionState::NotStarted;
-                    if until.evaluate(&self.resources) {
+                    if until.evaluate_with_coherence(&self.resources, self.coherence_index) {
                         *state = ExecutionState::Complete;
                         return NodeProgress::Complete;
                     }
@@ -1007,135 +950,30 @@ impl Scheduler {
         }
     }
 
-    /// Recursive walker. `node` is borrowed from a `Schedule` that's been
-    /// taken out of `self.schedule` for the duration of the run, so the
-    /// borrow checker accepts simultaneous `&mut self` (for resources +
-    /// update_systems) and `&mut node` (a separate heap allocation).
-    fn run_node(&mut self, node: &mut ScheduleNode) {
-        match node {
-            ScheduleNode::Phase { namespace, .. } => {
-                self.run_namespace_filtered(*namespace);
-            }
-            ScheduleNode::Sequence(children) => {
-                for c in children.iter_mut() {
-                    self.run_node(c);
-                }
-            }
-            ScheduleNode::Loop {
-                body,
-                until,
-                max_iters,
-                on_max,
-            } => {
-                let max = *max_iters;
-                for _iter in 0..max {
-                    self.run_node(body);
-                    if until.evaluate(&self.resources) {
-                        return;
-                    }
-                }
-                match on_max {
-                    OnMax::AcceptUnconverged => {}
-                    OnMax::Panic => panic!(
-                        "Schedule Loop did not converge in {} iterations (until = `{}`)",
-                        max,
-                        until.name()
-                    ),
-                    OnMax::Rollback(rollback) => {
-                        self.run_node(rollback);
-                    }
-                }
-            }
-            ScheduleNode::Branch { arms } => {
-                for (cond, body) in arms.iter_mut() {
-                    if cond.evaluate(&self.resources) {
-                        self.run_node(body);
-                        return;
-                    }
-                }
-                // No arm matched — graceful no-op.
-            }
-            ScheduleNode::ExportedSeam(_) => {}
-        }
-    }
-
-    /// Run only update systems whose namespace equals `ns`. Used by
-    /// `run_node` for `ScheduleNode::Phase` dispatch.
     fn run_namespace_filtered(&mut self, ns: u32) {
-        let coh = self.coherence_index;
-        for (idx, (entry, phase)) in self.update_systems.iter_mut().enumerate() {
-            if phase.namespace != ns {
-                continue;
-            }
-            if self.trace {
-                eprintln!(
-                    "[step {}] {}: {}",
-                    self.timing_steps,
-                    phase.phase_name(),
-                    entry.name
-                );
-            }
-            if let Some(ci) = coh {
-                coherence::ensure_coherent(
-                    &self.resources,
-                    ci,
-                    entry.system.accesses(),
-                    &entry.name,
-                );
-            }
-            let t0 = std::time::Instant::now();
-            entry.system.run(&self.resources);
-            self.system_timings[idx] += t0.elapsed().as_secs_f64();
-            if let Some(ci) = coh {
-                coherence::mark_writes(&self.resources, ci, entry.system.accesses());
+        for idx in 0..self.update_systems.len() {
+            if self.update_systems[idx].1.namespace == ns {
+                self.run_update_entry(idx);
             }
         }
     }
 
-    /// Install a hierarchical [`Schedule`] for this scheduler.
-    ///
-    /// Lowering happens here:
-    /// 1. Tree-walk-order namespace assignment (`assign_namespaces`).
-    /// 2. Already-registered systems matching each `Phase`'s `TypeId` get
-    ///    their `namespace` field rewritten (so the flat `update_systems`
-    ///    Vec carries the right `(namespace, index)` keys for the namespace-
-    ///    filtered run pass).
-    /// 3. Every `Loop`'s `until` condition is `prepare`d against the current
-    ///    `resource_index`, so it can resolve resource slots when invoked.
-    ///
-    /// Call **after** all systems have been registered (and after
-    /// [`add_resource`](Self::add_resource) for any resource a `Loop`'s
-    /// `until` condition reads). Repeat calls replace the previously-installed
-    /// schedule.
-    ///
-    /// # Panics
-    ///
-    /// - If the tree references the same `ScheduleSet` enum type both as a
-    ///   whole-enum phase (`.then::<E>()`) and as a per-variant phase
-    ///   (`.then_variant(E::V)`) — the namespace assignment would be
-    ///   ambiguous.
-    /// - If any `Loop`/`Branch` condition needs a resource that has not been
-    ///   registered yet (conditions are `prepare`d here against the current
-    ///   resource index).
+    /// Installs a hierarchical [`Schedule`] and assigns namespaces to matching phases.
     pub fn set_schedule(&mut self, mut schedule: Schedule) {
         assert!(
             matches!(self.schedule_execution, ExecutionState::NotStarted),
-            "cannot replace a hierarchical Schedule while a timestep is suspended at an exported seam; finish the timestep with `run()` first"
+            "cannot replace a hierarchical Schedule while a timestep is suspended at an exported seam; finish the timestep with `resume()` first"
         );
         validate_exported_seams(&schedule.root);
-        // 1. Assign namespaces in tree-walk order.
-        let mut counter: u32 = 0;
-        schedule::assign_namespaces(&mut schedule.root, &mut counter);
 
-        // 2. Collect (type_id, variant, namespace) tuples from the tree.
+        let mut counter: u32 = 0;
+        let mut seen: HashMap<(TypeId, Option<u32>), u32> = HashMap::new();
+        schedule::assign_namespaces(&mut schedule.root, &mut counter, &mut seen);
+
         let mut assignments: Vec<schedule::PhaseAssignment> = Vec::new();
         schedule::collect_phase_assignments(&schedule.root, &mut assignments);
 
-        // 3. Conflict check: a single TypeId can't appear both as a
-        //    whole-enum (`then::<E>()`) AND a per-variant
-        //    (`then_variant(E::V)`) reference in the same tree —
-        //    systems would match both, and namespace assignment would be
-        //    ambiguous.
+        // Reject mixing whole-enum and per-variant references for one TypeId.
         for a in &assignments {
             if a.variant.is_none() {
                 if let Some(other) = assignments
@@ -1152,12 +990,10 @@ impl Scheduler {
             }
         }
 
-        // 4. Apply assignments to already-registered systems'
-        //    StoredPhases. Per-variant assignments take precedence: a
-        //    system whose StoredPhase matches both `Some(idx)` and a
-        //    fallback `None` would only be matched by `Some(idx)` —
-        //    but step 3 already rejects that mix per TypeId.
         for a in &assignments {
+            if a.variant.is_none() {
+                self.phase_namespaces.insert(a.type_id, a.namespace);
+            }
             for (_, phase) in &mut self.setup_systems {
                 if phase.schedule_type_id == a.type_id
                     && match a.variant {
@@ -1180,11 +1016,11 @@ impl Scheduler {
             }
         }
 
-        // 5. Prepare conditions so `evaluate` can find its resources.
-        let errors = schedule::prepare_conditions(&mut schedule.root, &self.resource_index);
+        let errors =
+            schedule::prepare_conditions(&mut schedule.root, &self.resource_index, &self.resources);
         if !errors.is_empty() {
             panic!(
-                "Schedule validation errors (Loop conditions):\n  {}",
+                "Schedule validation errors (schedule conditions):\n  {}",
                 errors.join("\n  ")
             );
         }
@@ -1199,12 +1035,14 @@ impl Scheduler {
         self.schedule.is_some()
     }
 
-    /// Runs the full simulation lifecycle: organize → setup → run loop → timing summary.
-    ///
-    /// The loop continues until a system sets [`SchedulerManager::state`] to
-    /// [`SchedulerState::End`].
+    /// Runs the full simulation lifecycle: organize -> setup -> run loop -> timing summary.
     pub fn start(&mut self) {
-        self.add_scheduler_manager();
+        if !self
+            .resource_index
+            .contains_key(&TypeId::of::<SchedulerManager>())
+        {
+            self.add_scheduler_manager();
+        }
         let mut schedule_state = SchedulerState::Setup;
         while !matches!(schedule_state, SchedulerState::End) {
             if matches!(schedule_state, SchedulerState::Setup) {
@@ -1219,7 +1057,9 @@ impl Scheduler {
                 let sm = binding
                     .downcast_mut::<SchedulerManager>()
                     .expect("SchedulerManager resource missing or wrong type");
-                sm.state = SchedulerState::Run;
+                if matches!(sm.state, SchedulerState::Setup) {
+                    sm.state = SchedulerState::Run;
+                }
             }
 
             if matches!(schedule_state, SchedulerState::Run) {
@@ -1234,9 +1074,9 @@ impl Scheduler {
             schedule_state = sm.state;
         }
 
-        // Print per-system timing breakdown
         if self.timing_steps > 0 && !self.system_timings.is_empty() {
             let total: f64 = self.system_timings.iter().sum();
+            let pct_of = |t: f64| if total > 0.0 { t / total * 100.0 } else { 0.0 };
             let mut sorted: Vec<_> = self
                 .update_systems
                 .iter()
@@ -1248,19 +1088,18 @@ impl Scheduler {
             println!("{:<50} {:>10} {:>8}", "System", "Time(s)", "%");
             println!("{}", "-".repeat(70));
             for (name, time, group_info) in &sorted {
-                let pct = *time / total * 100.0;
-                println!("{:<50} {:>10.4} {:>7.1}%", name, time, pct);
+                println!("{:<50} {:>10.4} {:>7.1}%", name, time, pct_of(*time));
                 if let Some(info) = group_info {
-                    for (j, ((sys_name, phase_name), inner_time)) in info
-                        .inner_systems
-                        .iter()
-                        .zip(info.inner_timings.iter())
-                        .enumerate()
+                    for ((sys_name, phase_name), inner_time) in
+                        info.inner_systems.iter().zip(info.inner_timings.iter())
                     {
-                        let _ = j;
-                        let inner_pct = *inner_time / total * 100.0;
                         let label = format!("  {}: {}", phase_name, sys_name);
-                        println!("{:<50} {:>10.4} {:>7.1}%", label, inner_time, inner_pct);
+                        println!(
+                            "{:<50} {:>10.4} {:>7.1}%",
+                            label,
+                            inner_time,
+                            pct_of(*inner_time)
+                        );
                     }
                 }
             }
@@ -1394,14 +1233,22 @@ impl Scheduler {
             .map(|&idx| &self.resources[idx])
     }
 
-    /// Returns a shared borrow of a resource by type, or `None` if not registered.
-    ///
-    /// Useful for inspecting resources outside the system execution context (e.g., in tests).
+    /// Returns a shared borrow of resource `R`, or `None` if not registered.
     pub fn get_resource_ref<R: 'static>(&self) -> Option<std::cell::Ref<'_, R>> {
         self.resource_index.get(&TypeId::of::<R>()).map(|&idx| {
             std::cell::Ref::map(self.resources[idx].borrow(), |b| {
                 b.downcast_ref::<R>()
                     .expect("get_resource_ref: resource type mismatch during downcast")
+            })
+        })
+    }
+
+    /// Returns a mutable borrow of resource `R`, or `None` if not registered.
+    pub fn get_resource_mut<R: 'static>(&self) -> Option<std::cell::RefMut<'_, R>> {
+        self.resource_index.get(&TypeId::of::<R>()).map(|&idx| {
+            std::cell::RefMut::map(self.resources[idx].borrow_mut(), |b| {
+                b.downcast_mut::<R>()
+                    .expect("get_resource_mut: resource type mismatch during downcast")
             })
         })
     }

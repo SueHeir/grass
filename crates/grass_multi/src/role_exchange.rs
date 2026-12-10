@@ -4,6 +4,7 @@ use crate::{LocalTransport, Transport, TransportError, TransportOperation};
 use mpi::collective::{CommunicatorCollectives, SystemOperation};
 use mpi::topology::SimpleCommunicator;
 use mpi::traits::{Communicator, Destination, Source};
+use std::collections::VecDeque;
 use std::fmt;
 use std::sync::Mutex;
 
@@ -78,7 +79,9 @@ pub struct MpiRoleExchange {
     peer_size: i32,
 }
 
+// SAFETY: GRASS executes MPI calls on a single thread; `RoleExchange` requires Send + Sync.
 unsafe impl Send for MpiRoleExchange {}
+// SAFETY: See `Send` impl above.
 unsafe impl Sync for MpiRoleExchange {}
 
 impl MpiRoleExchange {
@@ -204,19 +207,18 @@ fn read_u64(frame: &[u8], cursor: &mut usize) -> Result<u64, RoleExchangeError> 
     Ok(u64::from_le_bytes(bytes))
 }
 
-/// Adapts a role exchange to the legacy one-peer `Transport` contract. It is
-/// intentionally valid only when the peer role has one rank.
+/// Adapts a single-rank peer [`RoleExchange`] to [`Transport`].
 pub struct SinglePeerTransport {
     exchange: Box<dyn RoleExchange>,
-    pending: Mutex<Option<Vec<u8>>>,
+    pending: Mutex<VecDeque<Vec<u8>>>,
 }
 
 impl SinglePeerTransport {
-    /// Wrap a collective role exchange for a one-rank peer.
+    /// Wraps a collective role exchange for a single-rank peer.
     pub fn new(exchange: Box<dyn RoleExchange>) -> Self {
         Self {
             exchange,
-            pending: Mutex::new(None),
+            pending: Mutex::new(VecDeque::new()),
         }
     }
 }
@@ -227,12 +229,12 @@ impl Transport for SinglePeerTransport {
     }
 
     fn try_send(&self, payload: &[u8]) -> Result<(), TransportError> {
-        *self.pending.lock().unwrap() = Some(payload.to_vec());
+        self.pending.lock().unwrap().push_back(payload.to_vec());
         Ok(())
     }
 
     fn try_recv(&self) -> Result<Vec<u8>, TransportError> {
-        let local = self.pending.lock().unwrap().take().ok_or_else(|| {
+        let local = self.pending.lock().unwrap().pop_front().ok_or_else(|| {
             TransportError::new(
                 self.transport_name(),
                 TransportOperation::Recv,

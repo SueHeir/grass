@@ -342,9 +342,9 @@ impl<'w> SystemParam for Multi<'w> {
     fn retrieve<'r>(
         resources: &'r [RefCell<Box<dyn Any>>],
         index: usize,
-        locals: *mut HashMap<TypeId, Box<dyn Any>>,
+        local: &'r RefCell<Option<Box<dyn Any>>>,
     ) -> Self::Item<'r> {
-        let inner = <Res<'r, MultiContext> as SystemParam>::retrieve(resources, index, locals);
+        let inner = <Res<'r, MultiContext> as SystemParam>::retrieve(resources, index, local);
         Multi { inner }
     }
     fn resource_type_id() -> Option<(TypeId, &'static str)> {
@@ -354,8 +354,8 @@ impl<'w> SystemParam for Multi<'w> {
 
 // ─── Typed handles ──────────────────────────────────────────────────────────
 
-/// Read-only handle to a resource of type `T` in a named sub-App. Produced
-/// by [`Multi::read`]. Derefs to `&T`.
+/// Read-only handle to resource `T` in a named sub-App.
+// Drop order invariant: `inner` borrows from `_physics`, which borrows from `_participant`.
 pub struct MultiRef<'w, T: 'static> {
     inner: Ref<'w, T>,
     _physics: Ref<'w, Box<dyn Physics>>,
@@ -370,8 +370,8 @@ impl<T: 'static> Deref for MultiRef<'_, T> {
     }
 }
 
-/// Mutable handle to a resource of type `T` in a named sub-App. Produced by
-/// [`Multi::write`]. Derefs to `&mut T`.
+/// Mutable handle to resource `T` in a named sub-App.
+// Drop order invariant: `inner` borrows from `_physics`, which borrows from `_participant`.
 pub struct MultiMut<'w, T: 'static> {
     inner: RefMut<'w, T>,
     _physics: Ref<'w, Box<dyn Physics>>,

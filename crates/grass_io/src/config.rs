@@ -913,16 +913,13 @@ impl MultiIoExt for App {
 
 fn namespace_generated_table(namespace: &str, snippet: String) -> String {
     let mut namespaced = String::with_capacity(snippet.len() + namespace.len());
-    let mut changed = false;
     for line in snippet.lines() {
-        if !changed && (line.starts_with('[') && !line.starts_with("[[")) {
-            let section = line.trim_start_matches('[').trim_end_matches(']');
-            namespaced.push_str(&format!("[{namespace}.{section}]\n"));
-            changed = true;
-        } else if !changed && line.starts_with("[[") {
+        if line.starts_with("[[") && line.ends_with("]]") {
             let section = line.trim_start_matches("[[").trim_end_matches("]]");
             namespaced.push_str(&format!("[[{namespace}.{section}]]\n"));
-            changed = true;
+        } else if line.starts_with('[') && line.ends_with(']') {
+            let section = line.trim_start_matches('[').trim_end_matches(']');
+            namespaced.push_str(&format!("[{namespace}.{section}]\n"));
         } else {
             namespaced.push_str(line);
             namespaced.push('\n');

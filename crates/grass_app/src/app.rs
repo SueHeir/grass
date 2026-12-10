@@ -156,20 +156,18 @@ impl App {
 
         self.validate_dependencies(&*plugin)?;
 
-        // Record the plugin name before build so nested registrations can see it.
-        // Remove it again on failure, so a failed plugin is never considered
-        // initialized by a later retry or outer runner.
         let plugin_type_id = (*plugin).type_id();
-        // within build() can see this plugin as registered (prevents false-positive
-        // dependency errors when a plugin group adds a dependency and its dependent
-        // in sequence).
         let plugin_name = plugin.name().to_string();
-        self.main_mut().plugin_type_ids.insert(plugin_type_id);
-        self.main_mut().plugin_names.insert(plugin_name.clone());
+        let inserted_type_id = self.main_mut().plugin_type_ids.insert(plugin_type_id);
+        let inserted_name = self.main_mut().plugin_names.insert(plugin_name.clone());
 
         if let Err(error) = plugin.try_build(self) {
-            self.main_mut().plugin_type_ids.remove(&plugin_type_id);
-            self.main_mut().plugin_names.remove(&plugin_name);
+            if inserted_type_id {
+                self.main_mut().plugin_type_ids.remove(&plugin_type_id);
+            }
+            if inserted_name {
+                self.main_mut().plugin_names.remove(&plugin_name);
+            }
             self.run_cleanup();
             return Err(error.with_plugin_context(plugin_name));
         }
@@ -414,11 +412,11 @@ impl App {
         self.sub_apps.main.organize_systems();
     }
 
-    /// Runs all setup systems in their schedule-setup-set order.
-    ///
-    /// Called automatically by [`start`](Self::start).
+    /// Runs all setup systems (including fallible setup callbacks), panicking on error.
     pub fn setup(&mut self) -> &mut Self {
-        self.sub_apps.main.setup();
+        if let Err(error) = self.try_setup() {
+            error.panic_with_context();
+        }
         self
     }
 
@@ -537,10 +535,14 @@ impl App {
         self.sub_apps.main.get_mut_resource(res)
     }
 
-    /// Returns a borrowed reference to a resource of type `R`, or `None` if it
-    /// has not been added.
+    /// Returns a shared borrow of resource `R`, or `None` if absent.
     pub fn get_resource_ref<R: 'static>(&self) -> Option<std::cell::Ref<'_, R>> {
         self.sub_apps.main.get_resource_ref::<R>()
+    }
+
+    /// Returns a mutable borrow of resource `R`, or `None` if absent.
+    pub fn get_resource_mut<R: 'static>(&self) -> Option<std::cell::RefMut<'_, R>> {
+        self.sub_apps.main.get_resource_mut::<R>()
     }
 
     /// Same as [`get_mut_resource`](Self::get_mut_resource) but with shared
@@ -551,19 +553,11 @@ impl App {
         self.sub_apps.main.resource_cell(res)
     }
 
-    /// One-shot setup for an externally-driven loop. Validates capability
-    /// contracts, then runs `add_scheduler_manager` → `organize_systems` →
-    /// `setup` and transitions the `SchedulerManager` to `Run`. After this
-    /// you can call [`run`](Self::run) (or `main_mut().run()`) repeatedly
-    /// until [`is_done`](Self::is_done).
-    ///
-    /// Use [`start`](Self::start) for the simple "run until done"
-    /// lifecycle; use this when something else (e.g. a parent `App`
-    /// driving sub-Apps via [`tick_subapp`](https://docs.rs/grass_multi))
-    /// owns the outer loop.
+    /// Runs one-shot preparation for an externally-driven loop, panicking on error.
     pub fn prepare(&mut self) -> &mut Self {
-        self.validate_capability_contracts();
-        self.sub_apps.main.prepare();
+        if let Err(error) = self.try_prepare() {
+            error.panic_with_context();
+        }
         self
     }
 
@@ -613,9 +607,8 @@ impl App {
         }
     }
 
-    /// Registers a cleanup function that will run after the simulation finishes
-    /// (or after config generation). Cleanup functions run in registration order.
-    pub fn add_cleanup(&mut self, f: fn()) -> &mut Self {
+    /// Registers a cleanup callback run after the simulation finishes.
+    pub fn add_cleanup(&mut self, f: impl FnOnce() + 'static) -> &mut Self {
         self.cleanup_fns.push(Box::new(f));
         self
     }
@@ -787,8 +780,15 @@ impl AppError {
 
     fn with_plugin_context(self, plugin_name: String) -> Self {
         match self {
-            Self::PluginBuild { message, .. } => Self::PluginBuild {
-                plugin_name,
+            Self::PluginBuild {
+                plugin_name: existing,
+                message,
+            } => Self::PluginBuild {
+                plugin_name: if existing.is_empty() {
+                    plugin_name
+                } else {
+                    format!("{plugin_name} -> {existing}")
+                },
                 message,
             },
             other => other,
@@ -1935,5 +1935,47 @@ mod tests {
             .name
             .as_deref()
             .is_some_and(|name| name.contains("DependencyMiddle")));
+    }
+
+    #[test]
+    fn tuple_plugins_closure_cleanup_typed_mut_and_prepare_fallible_setup_work() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        struct P1;
+        impl Plugin for P1 {
+            fn build(&self, app: &mut App) {
+                app.add_resource(10usize);
+            }
+        }
+        struct P2;
+        impl Plugin for P2 {
+            fn build(&self, app: &mut App) {
+                *app.get_resource_mut::<usize>().unwrap() += 5;
+            }
+        }
+
+        let cleaned = Arc::new(AtomicUsize::new(0));
+        let cleaned_clone = Arc::clone(&cleaned);
+
+        let mut app = App::new();
+        app.add_plugins((P1, P2));
+        app.add_fallible_setup_system(
+            "bump",
+            |app: &mut App| {
+                *app.get_resource_mut::<usize>().unwrap() += 1;
+                Ok(())
+            },
+            crate::ScheduleSetupSet::Setup,
+        );
+        app.add_cleanup(move || {
+            cleaned_clone.fetch_add(1, Ordering::SeqCst);
+        });
+        app.prepare();
+        assert_eq!(*app.get_resource_ref::<usize>().unwrap(), 16);
+        app.run_cleanup();
+        assert_eq!(cleaned.load(Ordering::SeqCst), 1);
     }
 }

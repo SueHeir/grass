@@ -147,7 +147,7 @@ where
     for iteration in 1..=max_iterations {
         operator.apply(&direction, &mut ap);
         let curvature = dot(&direction, &ap);
-        if curvature <= 0.0 {
+        if curvature <= 0.0 || curvature.is_nan() {
             return Err(IterationError::NonPositiveCurvature {
                 iteration,
                 curvature,

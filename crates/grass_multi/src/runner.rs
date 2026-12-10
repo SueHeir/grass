@@ -6,12 +6,12 @@ use grass_mpi::{config_digest, Bootstrap, MpiRuntime, RoleTopology, TopologyConf
 use serde::Deserialize;
 use std::fmt;
 
-/// Everything role code needs after GRASS has resolved process placement.
+/// Role context handed to role callbacks after process placement is resolved.
 pub struct RoleLaunch {
     role: String,
     peer: String,
     config_source: String,
-    exchange: Box<dyn RoleExchange>,
+    exchange: Option<Box<dyn RoleExchange>>,
     sparse_peer: Option<(i32, i32)>,
 }
 
@@ -21,48 +21,49 @@ impl RoleLaunch {
         &self.role
     }
 
-    /// Name of the role at the other end of the coupling channel.
+    /// Name of the peer role at the other end of the coupling channel.
     pub fn peer(&self) -> &str {
         &self.peer
     }
 
-    /// Complete input document. A role builder can seed its ordinary
-    /// `grass_io::Config` from these same validated bytes.
+    /// Complete validated input document.
     pub fn config_source(&self) -> &str {
         &self.config_source
     }
 
-    /// Consume the launch and recover its already-selected transport.
+    /// Consumes the launch and returns a single-peer [`Transport`].
     pub fn into_transport(self) -> Box<dyn Transport> {
-        Box::new(SinglePeerTransport::new(self.exchange))
+        Box::new(SinglePeerTransport::new(self.into_role_exchange()))
     }
 
-    /// Consume the launch and recover the multi-rank role exchange. Each call
-    /// collectively contributes this rank's interface shard and returns all
-    /// peer-role shards in deterministic peer role-rank order.
+    /// Consumes the launch and returns the collective [`RoleExchange`].
     pub fn into_role_exchange(self) -> Box<dyn RoleExchange> {
-        self.exchange
-    }
-
-    /// Consume the launch and recover an opaque routed exchange. Coupling
-    /// code supplies peer role-rank destinations; GRASS performs deterministic
-    /// delivery without interpreting coordinates or scientific entities.
-    pub fn into_routed_exchange(self) -> RoutedRoleExchange {
-        match self.sparse_peer {
-            Some((peer_root, peer_size)) => {
-                drop(self.exchange);
-                RoutedRoleExchange::new_sparse(peer_root, peer_size)
+        match self.exchange {
+            Some(exchange) => exchange,
+            None => {
+                let (peer_root, peer_size) = self
+                    .sparse_peer
+                    .expect("RoleLaunch must have either local exchange or MPI peer range");
+                Box::new(MpiRoleExchange::new(peer_root, peer_size))
             }
-            None => RoutedRoleExchange::new(self.exchange),
         }
     }
 
-    /// Split the launch into its input document and transport.
+    /// Consumes the launch and returns a [`RoutedRoleExchange`].
+    pub fn into_routed_exchange(self) -> RoutedRoleExchange {
+        match self.sparse_peer {
+            Some((peer_root, peer_size)) => RoutedRoleExchange::new_sparse(peer_root, peer_size),
+            None => RoutedRoleExchange::new(
+                self.exchange
+                    .expect("local RoleLaunch must carry an exchange"),
+            ),
+        }
+    }
+
+    /// Splits the launch into its input document and transport.
     pub fn into_parts(self) -> (String, Box<dyn Transport>) {
-        (
-            self.config_source,
-            Box::new(SinglePeerTransport::new(self.exchange)),
-        )
+        let source = self.config_source.clone();
+        (source, self.into_transport())
     }
 }
 
@@ -166,8 +167,8 @@ impl CoupledPairRunner {
         Second: FnOnce(RoleLaunch) -> T + Send + 'static,
     {
         let (first_exchange, second_exchange) = LocalRoleExchange::pair();
-        let first_launch = self.launch(&self.first, &self.second, first_exchange, None);
-        let second_launch = self.launch(&self.second, &self.first, second_exchange, None);
+        let first_launch = self.launch(&self.first, &self.second, Some(first_exchange), None);
+        let second_launch = self.launch(&self.second, &self.first, Some(second_exchange), None);
         let first_thread = std::thread::spawn(move || first(first_launch));
         let second_thread = std::thread::spawn(move || second(second_launch));
         let first_result = first_thread.join();
@@ -210,10 +211,7 @@ impl CoupledPairRunner {
         let launch = self.launch(
             &role,
             peer,
-            Box::new(MpiRoleExchange::new(
-                peer_range.start,
-                peer_range.end - peer_range.start,
-            )),
+            None,
             Some((peer_range.start, peer_range.end - peer_range.start)),
         );
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(launch)));
@@ -228,7 +226,7 @@ impl CoupledPairRunner {
         &self,
         role: &str,
         peer: &str,
-        exchange: Box<dyn RoleExchange>,
+        exchange: Option<Box<dyn RoleExchange>>,
         sparse_peer: Option<(i32, i32)>,
     ) -> RoleLaunch {
         RoleLaunch {

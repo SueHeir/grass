@@ -145,21 +145,28 @@ mod tests {
 
     #[test]
     fn every_n_steps_gates_correctly() {
-        let mut clock = SimClock::default();
-        let pred_100 = every_n_steps(100);
+        use grass_scheduler::{Condition, IntoCondition};
+        use std::any::{Any, TypeId};
+        use std::cell::RefCell;
+        use std::collections::HashMap;
 
-        // Need to wrap in a fake Res context — easier to test the math directly:
+        let resources: Vec<RefCell<Box<dyn Any>>> = vec![RefCell::new(Box::new(SimClock::default()))];
+        let mut index = HashMap::new();
+        index.insert(TypeId::of::<SimClock>(), 0);
+
+        let mut cond_100 = every_n_steps(100).into_condition();
+        assert!(cond_100.prepare(&index, &resources).is_empty());
+        let mut cond_0 = every_n_steps(0).into_condition();
+        assert!(cond_0.prepare(&index, &resources).is_empty());
+
         for s in 0..=300 {
-            clock.step = s;
-            let expected = s % 100 == 0;
-            // Manual check matching the predicate body:
-            let got = 100 > 0 && clock.step % 100 == 0;
-            assert_eq!(expected, got, "at step {s}");
+            resources[0]
+                .borrow_mut()
+                .downcast_mut::<SimClock>()
+                .unwrap()
+                .step = s;
+            assert_eq!(cond_100.evaluate(&resources), s % 100 == 0, "at step {s}");
+            assert!(!cond_0.evaluate(&resources), "n=0 must always be false");
         }
-
-        // n = 0 is the disabled gate (the predicate's `n > 0` short-
-        // circuits before the modulo).
-
-        let _ = pred_100; // suppress unused warning
     }
 }

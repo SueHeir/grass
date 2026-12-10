@@ -441,29 +441,38 @@ impl BranchBuilder {
 
 // ─── Internal helpers used by Scheduler ─────────────────────────────────────
 
-/// Walk the tree assigning sequential namespace indices to every Phase node
-/// in tree-walk order. Returns the next available namespace value, so callers
-/// can chain.
-pub(crate) fn assign_namespaces(node: &mut ScheduleNode, counter: &mut u32) {
+pub(crate) fn assign_namespaces(
+    node: &mut ScheduleNode,
+    counter: &mut u32,
+    seen: &mut std::collections::HashMap<(TypeId, Option<u32>), u32>,
+) {
     match node {
-        ScheduleNode::Phase { namespace, .. } => {
-            *namespace = *counter;
-            *counter += 1;
+        ScheduleNode::Phase {
+            type_id,
+            variant,
+            namespace,
+            ..
+        } => {
+            *namespace = *seen.entry((*type_id, *variant)).or_insert_with(|| {
+                let ns = *counter;
+                *counter += 1;
+                ns
+            });
         }
         ScheduleNode::Sequence(children) => {
             for c in children {
-                assign_namespaces(c, counter);
+                assign_namespaces(c, counter, seen);
             }
         }
         ScheduleNode::Loop { body, on_max, .. } => {
-            assign_namespaces(body, counter);
+            assign_namespaces(body, counter, seen);
             if let OnMax::Rollback(rb) = on_max {
-                assign_namespaces(rb, counter);
+                assign_namespaces(rb, counter, seen);
             }
         }
         ScheduleNode::Branch { arms } => {
             for (_, body) in arms {
-                assign_namespaces(body, counter);
+                assign_namespaces(body, counter, seen);
             }
         }
         ScheduleNode::ExportedSeam(_) => {}
@@ -531,18 +540,17 @@ pub(crate) fn collect_phase_assignments(node: &ScheduleNode, out: &mut Vec<Phase
     }
 }
 
-/// Recursively call `prepare` on every condition in the tree, accumulating
-/// any missing-resource error strings.
 pub(crate) fn prepare_conditions(
     node: &mut ScheduleNode,
     index: &std::collections::HashMap<TypeId, usize>,
+    resources: &[std::cell::RefCell<Box<dyn std::any::Any>>],
 ) -> Vec<String> {
     let mut errors = Vec::new();
     match node {
         ScheduleNode::Phase { .. } => {}
         ScheduleNode::Sequence(children) => {
             for c in children {
-                errors.extend(prepare_conditions(c, index));
+                errors.extend(prepare_conditions(c, index, resources));
             }
         }
         ScheduleNode::Loop {
@@ -551,16 +559,16 @@ pub(crate) fn prepare_conditions(
             on_max,
             ..
         } => {
-            errors.extend(prepare_conditions(body, index));
-            errors.extend(until.prepare(index));
+            errors.extend(prepare_conditions(body, index, resources));
+            errors.extend(until.prepare(index, resources));
             if let OnMax::Rollback(rb) = on_max {
-                errors.extend(prepare_conditions(rb, index));
+                errors.extend(prepare_conditions(rb, index, resources));
             }
         }
         ScheduleNode::Branch { arms } => {
             for (cond, body) in arms {
-                errors.extend(cond.prepare(index));
-                errors.extend(prepare_conditions(body, index));
+                errors.extend(cond.prepare(index, resources));
+                errors.extend(prepare_conditions(body, index, resources));
             }
         }
         ScheduleNode::ExportedSeam(_) => {}

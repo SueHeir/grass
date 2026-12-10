@@ -124,10 +124,9 @@ pub struct RunConfig {
 }
 
 impl RunConfig {
-    /// Per-stage lookup, clamped to the last stage if `index` overshoots
-    /// (useful when a system fires once after the final stage's last
-    /// iteration).
+    /// Returns the stage at `index`, clamped to the last stage.
     pub fn current_stage(&self, index: usize) -> &StageConfig {
+        assert!(!self.stages.is_empty(), "RunConfig has no stages");
         &self.stages[index.min(self.stages.len() - 1)]
     }
     /// Number of configured stages.
@@ -161,7 +160,11 @@ impl RunConfig {
                         }
                     })
                     .collect();
-                RunConfig { stages }
+                if stages.is_empty() {
+                    RunConfig::default()
+                } else {
+                    RunConfig { stages }
+                }
             }
             Some(toml::Value::Table(_)) => {
                 let stage: StageConfig = config.section("run");
@@ -444,12 +447,10 @@ impl Plugin for RunPlugin {
         }
         app.add_update_system(update_cycle.label(UPDATE_CYCLE), RunSchedule::Cycle);
 
-        if app.get_resource_ref::<StageNames>().is_some() {
-            app.add_setup_system(
-                validate_stages.run_if(first_stage_only()),
-                ScheduleSetupSet::PreSetup,
-            );
-        }
+        app.add_setup_system(
+            validate_stages.run_if(first_stage_only()),
+            ScheduleSetupSet::PreSetup,
+        );
     }
 
     fn config_description(&self) -> Option<ConfigDescription> {
@@ -472,13 +473,10 @@ impl Plugin for RunPlugin {
 
 // ─── Systems ────────────────────────────────────────────────────────────────
 
-/// Setup system: copies stage name into [`SchedulerManager`], applies
-/// stage `overrides` (deep-merged onto the global config) into
-/// [`StageOverrides`], and emits warnings if a later stage overrides
-/// any [`FirstStageOnlyConfigs`] section.
+/// Copies the active stage name into [`SchedulerManager`] and merges stage overrides.
 pub fn set_stage_name(
     run_config: Res<RunConfig>,
-    config: Res<Config>,
+    config: Option<Res<Config>>,
     first_stage_only: Option<Res<FirstStageOnlyConfigs>>,
     mut scheduler_manager: ResMut<SchedulerManager>,
     mut stage_overrides: ResMut<StageOverrides>,
@@ -505,7 +503,10 @@ pub fn set_stage_name(
         }
     }
 
-    let mut merged = config.table.clone();
+    let mut merged = config
+        .as_deref()
+        .map(|c| c.table.clone())
+        .unwrap_or_default();
     merged.remove("run");
     deep_merge(&mut merged, &stage.overrides);
     stage_overrides.table = merged;
@@ -554,7 +555,10 @@ pub fn update_cycle(
     run_config: Res<RunConfig>,
 ) {
     let index = scheduler_manager.index;
-    let remaining = run_state.cycle_remaining[index];
+    let Some(&remaining) = run_state.cycle_remaining.get(index) else {
+        scheduler_manager.state = SchedulerState::End;
+        return;
+    };
 
     // Skipped stage (remaining == 0): advance immediately without
     // running physics. Clear advance_requested in case another system
@@ -643,15 +647,15 @@ fn report_stage_validation_error(error: &StageValidationError) -> ! {
     std::process::exit(1);
 }
 
-/// Setup system (registered only when [`StageNames`] is present):
-/// validates that the count and order of TOML `[[run]]` stages match
-/// the `StageEnum` variants. Reports an actionable diagnostic and exits
-/// on mismatch.
+/// Validates TOML `[[run]]` stages against [`StageNames`] when present.
 pub fn validate_stages(
     run_config: Res<RunConfig>,
-    stage_names: Res<StageNames>,
+    stage_names: Option<Res<StageNames>>,
     scheduler_manager: Res<SchedulerManager>,
 ) {
+    let Some(stage_names) = stage_names else {
+        return;
+    };
     if scheduler_manager.index != 0 {
         return;
     }

@@ -82,7 +82,9 @@ struct MpiSparseRoutedExchange {
     transport_round: AtomicU64,
 }
 
+// SAFETY: GRASS executes MPI calls on a single thread; `RoutedRoleExchange` requires Send + Sync.
 unsafe impl Send for MpiSparseRoutedExchange {}
+// SAFETY: See `Send` impl above.
 unsafe impl Sync for MpiSparseRoutedExchange {}
 
 impl RoutedRoleExchange {

@@ -163,7 +163,7 @@ impl Plugin for OscillatorPlugin {
     }
 
     fn exchange_contracts(&self) -> Vec<&'static str> {
-        vec!["PositionPort&lt;Source&gt; (local Port&lt;T&gt;)"]
+        vec!["PositionPort<Source> (local Port<T>)"]
     }
 }
 

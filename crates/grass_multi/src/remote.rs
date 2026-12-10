@@ -487,101 +487,65 @@ impl RemoteMirrorPhysics {
         }
     }
 
-    /// Fallible form of [`Physics::prepare`], returning contextual transport
-    /// and wire diagnostics instead of panicking on malformed received
-    /// payloads or disconnected peers.
-    pub fn try_prepare(&mut self) -> Result<(), RemotePumpError> {
-        // One-shot handshake. Sends first, then recvs — the peer mirrors
-        // this so both sides' sends complete before either side blocks on
-        // recv. Buffering assumption documented at module level.
-        for (slot_index, pack) in self.senders_at_setup.iter().enumerate() {
+    fn run_pump(&mut self, phase: RemotePumpPhase) -> Result<(), RemotePumpError> {
+        let (senders, sender_types, receivers, receiver_types) = match phase {
+            RemotePumpPhase::Setup => (
+                &self.senders_at_setup,
+                &self.sender_types_at_setup,
+                &self.receivers_at_setup,
+                &self.receiver_types_at_setup,
+            ),
+            RemotePumpPhase::EachIter => (
+                &self.senders_each_iter,
+                &self.sender_types_each_iter,
+                &self.receivers_each_iter,
+                &self.receiver_types_each_iter,
+            ),
+        };
+        for ty in receiver_types {
+            self.coherence.get_mut().get_mut(ty).unwrap().fresh = false;
+        }
+        for (slot_index, pack) in senders.iter().enumerate() {
             let payload = pack(&self.inner);
             self.transport.try_send(&payload).map_err(|source| {
                 RemotePumpError::Transport(RemoteTransportError::send(
                     &self.name,
-                    RemotePumpPhase::Setup,
+                    phase,
                     slot_index,
                     payload.len(),
                     source,
                 ))
             })?;
         }
-        for ty in &self.sender_types_at_setup {
+        for ty in sender_types {
             self.coherence.get_mut().get_mut(ty).unwrap().dirty = false;
         }
-        for ty in &self.receiver_types_at_setup {
-            self.coherence.get_mut().get_mut(ty).unwrap().fresh = false;
-        }
-        for (recv_index, unpack) in self.receivers_at_setup.iter().enumerate() {
+        for (recv_index, unpack) in receivers.iter().enumerate() {
             let body = self.transport.try_recv().map_err(|source| {
                 RemotePumpError::Transport(RemoteTransportError::recv(
                     &self.name,
-                    RemotePumpPhase::Setup,
+                    phase,
                     recv_index,
                     source,
                 ))
             })?;
-            unpack(
-                &mut self.inner,
-                &body,
-                &self.name,
-                RemotePumpPhase::Setup,
-                recv_index,
-            )
-            .map_err(RemotePumpError::Unpack)?;
+            unpack(&mut self.inner, &body, &self.name, phase, recv_index)
+                .map_err(RemotePumpError::Unpack)?;
         }
-        for ty in &self.receiver_types_at_setup {
+        for ty in receiver_types {
             self.coherence.get_mut().get_mut(ty).unwrap().fresh = true;
         }
         Ok(())
     }
 
-    /// Fallible form of [`Physics::step`], returning contextual transport and
-    /// wire diagnostics instead of panicking on malformed received payloads or
-    /// disconnected peers.
+    /// Fallible form of [`Physics::prepare`].
+    pub fn try_prepare(&mut self) -> Result<(), RemotePumpError> {
+        self.run_pump(RemotePumpPhase::Setup)
+    }
+
+    /// Fallible form of [`Physics::step`].
     pub fn try_step(&mut self) -> Result<StepResult, RemotePumpError> {
-        // Once a new pump begins, the prior iteration's received values are
-        // stale. Invalidate before any fallible send so every early return
-        // fails closed on subsequent reads.
-        for ty in &self.receiver_types_each_iter {
-            self.coherence.get_mut().get_mut(ty).unwrap().fresh = false;
-        }
-        for (slot_index, pack) in self.senders_each_iter.iter().enumerate() {
-            let payload = pack(&self.inner);
-            self.transport.try_send(&payload).map_err(|source| {
-                RemotePumpError::Transport(RemoteTransportError::send(
-                    &self.name,
-                    RemotePumpPhase::EachIter,
-                    slot_index,
-                    payload.len(),
-                    source,
-                ))
-            })?;
-        }
-        for ty in &self.sender_types_each_iter {
-            self.coherence.get_mut().get_mut(ty).unwrap().dirty = false;
-        }
-        for (recv_index, unpack) in self.receivers_each_iter.iter().enumerate() {
-            let body = self.transport.try_recv().map_err(|source| {
-                RemotePumpError::Transport(RemoteTransportError::recv(
-                    &self.name,
-                    RemotePumpPhase::EachIter,
-                    recv_index,
-                    source,
-                ))
-            })?;
-            unpack(
-                &mut self.inner,
-                &body,
-                &self.name,
-                RemotePumpPhase::EachIter,
-                recv_index,
-            )
-            .map_err(RemotePumpError::Unpack)?;
-        }
-        for ty in &self.receiver_types_each_iter {
-            self.coherence.get_mut().get_mut(ty).unwrap().fresh = true;
-        }
+        self.run_pump(RemotePumpPhase::EachIter)?;
         Ok(StepResult::default())
     }
 }

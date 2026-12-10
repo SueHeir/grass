@@ -205,9 +205,9 @@ impl Wire for [f64; 3] {
 
 impl Wire for Vec<f64> {
     fn pack(&self) -> Vec<u8> {
-        // [u32 len LE | n × f64 LE]
+        let len = u32::try_from(self.len()).expect("Vec<f64> length exceeds u32::MAX");
         let mut out = Vec::with_capacity(4 + self.len() * 8);
-        out.extend_from_slice(&(self.len() as u32).to_le_bytes());
+        out.extend_from_slice(&len.to_le_bytes());
         for v in self {
             out.extend_from_slice(&v.to_le_bytes());
         }
@@ -244,10 +244,10 @@ impl Wire for Vec<f64> {
 
 impl Wire for String {
     fn pack(&self) -> Vec<u8> {
-        // [u32 len LE | n × u8]
         let bytes = self.as_bytes();
+        let len = u32::try_from(bytes.len()).expect("String byte length exceeds u32::MAX");
         let mut out = Vec::with_capacity(4 + bytes.len());
-        out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(&len.to_le_bytes());
         out.extend_from_slice(bytes);
         out
     }

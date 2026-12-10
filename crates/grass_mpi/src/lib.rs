@@ -328,10 +328,10 @@ impl CommBackend for SingleProcessComm {
         unreachable!("SingleProcessComm::sendrecv_f64_into should never be called");
     }
     fn sendrecv_batch_f64_into(&self, ops: &mut [SendRecvOp<'_>]) {
-        // Single process: every op is a self-exchange (periodic wrap onto the same
-        // rank), so copy each op's send buffer into its recv buffer. min() guards
-        // send-only / recv-only ops (to_proc == -1) whose buffers differ in length.
         for op in ops.iter_mut() {
+            if op.dest == -1 || op.source == -1 {
+                continue;
+            }
             let n = op.send_buf.len().min(op.recv_buf.len());
             op.recv_buf[..n].copy_from_slice(&op.send_buf[..n]);
         }
@@ -357,8 +357,10 @@ struct IntraComm {
     comm: mpi::topology::SimpleCommunicator,
 }
 
+// SAFETY: GRASS runs MPI calls from a single thread; static storage requires Send + Sync.
 #[cfg(feature = "mpi_backend")]
 unsafe impl Send for IntraComm {}
+// SAFETY: See `Send` impl above.
 #[cfg(feature = "mpi_backend")]
 unsafe impl Sync for IntraComm {}
 
@@ -467,14 +469,16 @@ pub fn get_mpi_world() -> mpi::topology::SimpleCommunicator {
 pub fn get_mpi_world_fortran_handle() -> std::os::raw::c_int {
     use mpi::raw::AsRaw;
 
-    let lifecycle = MPI_LIFECYCLE.lock().unwrap();
+    let mut lifecycle = MPI_LIFECYCLE.lock().unwrap();
     if let Some(intra) = lifecycle.intra.as_ref() {
+        // SAFETY: `intra.comm` is a live MPI communicator held by `MPI_LIFECYCLE`.
         return unsafe { mpi::ffi::RSMPI_Comm_c2f(intra.comm.as_raw()) };
     }
-    drop(lifecycle);
 
     let mut guard = MPI_UNIVERSE.lock().unwrap();
+    lifecycle.raw_world_fixed = true;
     let world = world_from_universe_or_external_init(&mut guard);
+    // SAFETY: `world` is a live MPI communicator.
     unsafe { mpi::ffi::RSMPI_Comm_c2f(world.as_raw()) }
 }
 
@@ -598,8 +602,10 @@ pub struct MpiCommBackend {
     processor_position: [i32; 3],
 }
 
+// SAFETY: GRASS executes MPI operations on a single thread; `CommBackend` requires Send + Sync.
 #[cfg(feature = "mpi_backend")]
 unsafe impl Send for MpiCommBackend {}
+// SAFETY: See `Send` impl above.
 #[cfg(feature = "mpi_backend")]
 unsafe impl Sync for MpiCommBackend {}
 
@@ -613,7 +619,7 @@ impl MpiCommBackend {
             world,
             rank,
             size,
-            processor_decomposition: [0; 3],
+            processor_decomposition: [1, 1, 1],
             processor_position: [0; 3],
         }
     }
@@ -695,38 +701,7 @@ impl CommBackend for MpiCommBackend {
     }
 
     fn sendrecv_batch_f64_into(&self, ops: &mut [SendRecvOp<'_>]) {
-        // Post every receive (Irecv) and send (Isend) before waiting on any of
-        // them, so the latency of independent swaps overlaps. Receives are posted
-        // first to give MPI a matching buffer ready when the sender's data lands,
-        // avoiding unexpected-message buffering. A `dest`/`source` of -1 skips
-        // that half (non-periodic boundary). Self-sends are handled by the caller
-        // and never reach here.
-        let world = &self.world;
-        // Up to 2 requests (one send, one recv) per op.
-        let max_reqs = ops.len() * 2;
-        mpi::request::multiple_scope(max_reqs, |scope, coll| {
-            for op in ops.iter_mut() {
-                // Copy the scalar/shared-ref fields out before mutably borrowing
-                // recv_buf, so the send and receive borrow disjoint state.
-                let dest = op.dest;
-                let source = op.source;
-                let send_buf = op.send_buf;
-                if source != -1 {
-                    let rreq = world
-                        .process_at_rank(source)
-                        .immediate_receive_into(scope, &mut *op.recv_buf);
-                    coll.add(rreq);
-                }
-                if dest != -1 {
-                    let sreq = world.process_at_rank(dest).immediate_send(scope, send_buf);
-                    coll.add(sreq);
-                }
-            }
-            // Wait for all posted requests. `wait_all` drains the collection so
-            // neither it nor the scope panics on drop.
-            let mut completed = Vec::with_capacity(max_reqs);
-            coll.wait_all(&mut completed);
-        });
+        self.sendrecv_batch_overlap_f64_into(ops, &mut || {});
     }
 
     fn sendrecv_batch_overlap_f64_into(

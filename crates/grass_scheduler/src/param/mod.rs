@@ -23,10 +23,9 @@ macro_rules! impl_system {
                     $($params: $params),*
                 ) { f($($params),*) }
 
-                let locals_ptr = &mut self.locals as *mut _;
                 let mut _param_idx = 0usize;
                 $(
-                    let $params = $params::retrieve(resources, self.indices[_param_idx], locals_ptr);
+                    let $params = $params::retrieve(resources, self.indices[_param_idx], &self.locals[_param_idx]);
                     _param_idx += 1;
                 )*
                 call_inner(&mut self.f, $($params),*)
@@ -77,7 +76,13 @@ macro_rules! impl_into_system {
         {
             type System = FunctionSystem<($($params,)*), Self>;
             fn into_system(self) -> Self::System {
-                FunctionSystem { f: self, marker: Default::default(), locals: HashMap::new(), indices: Vec::new(), accesses: Vec::new() }
+                FunctionSystem {
+                    f: self,
+                    marker: Default::default(),
+                    locals: vec![$({ let _ = stringify!($params); RefCell::new(None) }),*],
+                    indices: Vec::new(),
+                    accesses: Vec::new(),
+                }
             }
         }
     }
@@ -100,17 +105,17 @@ macro_rules! impl_condition {
                     $($params: $params),*
                 ) -> bool { f($($params),*) }
 
-                let locals_ptr = &mut self.locals as *mut _;
                 let mut _param_idx = 0usize;
                 $(
-                    let $params = $params::retrieve(resources, self.indices[_param_idx], locals_ptr);
+                    let $params = $params::retrieve(resources, self.indices[_param_idx], &self.locals[_param_idx]);
                     _param_idx += 1;
                 )*
                 call_inner(&mut self.f, $($params),*)
             }
 
-            fn prepare(&mut self, index: &HashMap<TypeId, usize>) -> Vec<String> {
+            fn prepare(&mut self, index: &HashMap<TypeId, usize>, resources: &[RefCell<Box<dyn Any>>]) -> Vec<String> {
                 self.indices.clear();
+                self.accesses.clear();
                 let mut _missing = Vec::new();
                 $(
                     let _type_info = <$params as SystemParam>::resource_type_id();
@@ -122,9 +127,20 @@ macro_rules! impl_condition {
                             _missing.push(name.to_string());
                         }
                     }
+                    if _idx != usize::MAX {
+                        _missing.extend(<$params as SystemParam>::validate(resources, _idx));
+                    }
+                    let _kind = <$params as SystemParam>::access_kind();
+                    if _kind != AccessKind::None && _idx != usize::MAX {
+                        self.accesses.push((_idx, _kind));
+                    }
                     self.indices.push(_idx);
                 )*
                 _missing
+            }
+
+            fn accesses(&self) -> &[(usize, AccessKind)] {
+                &self.accesses
             }
 
             fn name(&self) -> &str {
@@ -144,7 +160,13 @@ macro_rules! impl_into_condition {
         {
             type Condition = FunctionCondition<($($params,)*), Self>;
             fn into_condition(self) -> Self::Condition {
-                FunctionCondition { f: self, marker: Default::default(), locals: HashMap::new(), indices: Vec::new() }
+                FunctionCondition {
+                    f: self,
+                    marker: Default::default(),
+                    locals: vec![$({ let _ = stringify!($params); RefCell::new(None) }),*],
+                    indices: Vec::new(),
+                    accesses: Vec::new(),
+                }
             }
         }
     }
@@ -175,15 +197,11 @@ pub trait SystemParam {
     /// The concrete type returned by [`retrieve`](Self::retrieve) for a given lifetime.
     type Item<'new>;
 
-    /// Extracts this parameter from the resource storage.
-    ///
-    /// # Safety contract
-    ///
-    /// `locals` must point to a valid, exclusively-owned `HashMap` for the duration of the call.
+    /// Extracts this parameter from scheduler storage.
     fn retrieve<'r>(
         resources: &'r [RefCell<Box<dyn Any>>],
         index: usize,
-        locals: *mut HashMap<TypeId, Box<dyn Any>>,
+        local: &'r RefCell<Option<Box<dyn Any>>>,
     ) -> Self::Item<'r>;
 
     /// Returns the [`TypeId`] and human-readable name of the resource this param needs,
@@ -221,10 +239,9 @@ impl<'res, T: 'static> SystemParam for Res<'res, T> {
     fn retrieve<'r>(
         resources: &'r [RefCell<Box<dyn Any>>],
         index: usize,
-        _locals: *mut HashMap<TypeId, Box<dyn Any>>,
+        _local: &'r RefCell<Option<Box<dyn Any>>>,
     ) -> Self::Item<'r> {
         let guard = resources[index].borrow();
-        // Downcast once here; Deref uses the cached pointer.
         let ptr: *const T = guard
             .downcast_ref::<T>()
             .expect("Res<T>: resource type mismatch during downcast");
@@ -245,10 +262,9 @@ impl<'res, T: 'static> SystemParam for ResMut<'res, T> {
     fn retrieve<'r>(
         resources: &'r [RefCell<Box<dyn Any>>],
         index: usize,
-        _locals: *mut HashMap<TypeId, Box<dyn Any>>,
+        _local: &'r RefCell<Option<Box<dyn Any>>>,
     ) -> Self::Item<'r> {
         let mut guard = resources[index].borrow_mut();
-        // Downcast once here; Deref/DerefMut use the cached pointer.
         let ptr: *mut T = guard
             .downcast_mut::<T>()
             .expect("ResMut<T>: resource type mismatch during downcast");
@@ -314,58 +330,42 @@ impl<T: 'static> DerefMut for ResMut<'_, T> {
 }
 // ANCHOR_END: ResMut
 
-// ANCHOR: Local
-/// Per-system local state. Persists across invocations of the same system instance.
-/// Initialized with `T::default()` on first access.
-///
-/// Unlike [`Res`]/[`ResMut`], a `Local<T>` is **not** a shared resource: each
-/// system instance owns its own `T`, keyed by `TypeId` in that system's
-/// private `locals` map. Two different systems that both take `Local<u32>`
-/// see two independent counters, and a `Local<T>` is invisible to every other
-/// system (you can't read it through `Res<T>`). It is `Default`-initialized
-/// lazily on first access and lives as long as the system is registered — the
-/// idiomatic way to keep per-system step counters, "first call" flags, or
-/// previous-value caches without polluting the global resource table.
+/// Per-system local state, lazily initialized via `T::default()`.
 pub struct Local<'a, T: Default + 'static> {
-    value: &'a mut T,
-    _marker: PhantomData<&'a mut T>,
+    value: RefMut<'a, T>,
 }
 
-#[allow(clippy::not_unsafe_ptr_arg_deref)]
 impl<'res, T: Default + 'static> SystemParam for Local<'res, T> {
     type Item<'new> = Local<'new, T>;
     fn retrieve<'r>(
         _resources: &'r [RefCell<Box<dyn Any>>],
         _index: usize,
-        locals: *mut HashMap<TypeId, Box<dyn Any>>,
+        local: &'r RefCell<Option<Box<dyn Any>>>,
     ) -> Self::Item<'r> {
-        // SAFETY: locals points to FunctionSystem::locals, exclusively owned by this
-        // system and alive for the duration of this retrieve call.
-        let map = unsafe { &mut *locals };
-        let entry = map
-            .entry(TypeId::of::<T>())
-            .or_insert_with(|| Box::new(T::default()));
-        Local {
-            value: entry
-                .downcast_mut::<T>()
-                .expect("Local<T>: type mismatch in per-system local storage"),
-            _marker: PhantomData,
+        let mut guard = local.borrow_mut();
+        if guard.is_none() {
+            *guard = Some(Box::new(T::default()));
         }
+        let value = RefMut::map(guard, |slot| {
+            slot.as_mut()
+                .and_then(|b| b.downcast_mut::<T>())
+                .expect("Local<T>: type mismatch in per-system local storage")
+        });
+        Local { value }
     }
 }
 
 impl<T: Default + 'static> Deref for Local<'_, T> {
     type Target = T;
     fn deref(&self) -> &T {
-        self.value
+        &self.value
     }
 }
 impl<T: Default + 'static> DerefMut for Local<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
-        self.value
+        &mut self.value
     }
 }
-// ANCHOR_END: Local
 
 // ─── Option<Res<T>> / Option<ResMut<T>> ──────────────────────────────────────
 
@@ -374,7 +374,7 @@ impl<'res, T: 'static> SystemParam for Option<Res<'res, T>> {
     fn retrieve<'r>(
         resources: &'r [RefCell<Box<dyn Any>>],
         index: usize,
-        _locals: *mut HashMap<TypeId, Box<dyn Any>>,
+        _local: &'r RefCell<Option<Box<dyn Any>>>,
     ) -> Self::Item<'r> {
         if index == usize::MAX {
             return None;
@@ -401,7 +401,7 @@ impl<'res, T: 'static> SystemParam for Option<ResMut<'res, T>> {
     fn retrieve<'r>(
         resources: &'r [RefCell<Box<dyn Any>>],
         index: usize,
-        _locals: *mut HashMap<TypeId, Box<dyn Any>>,
+        _local: &'r RefCell<Option<Box<dyn Any>>>,
     ) -> Self::Item<'r> {
         if index == usize::MAX {
             return None;
@@ -462,12 +462,22 @@ pub trait System {
         None
     }
 
+    /// Executes the system, mediating host-device coherence when `coh_index` is present.
+    fn run_with_coherence(&mut self, resources: &[RefCell<Box<dyn Any>>], coh_index: Option<usize>) {
+        if let Some(ci) = coh_index {
+            crate::coherence::ensure_coherent(resources, ci, self.accesses(), self.name());
+        }
+        self.run(resources);
+        if let Some(ci) = coh_index {
+            crate::coherence::mark_writes(resources, ci, self.accesses());
+        }
+    }
+
     /// Returns group introspection info if this system is a [`SystemGroup`].
     fn group_info(&self) -> Option<&SystemGroupInfo> {
         None
     }
 }
-// ANCHOR_END: System
 
 /// Introspection info for a [`SystemGroup`], exposing inner system structure and timing.
 pub struct SystemGroupInfo {
@@ -489,12 +499,8 @@ pub struct SystemGroupInfo {
 pub struct FunctionSystem<Input, F> {
     f: F,
     marker: PhantomData<fn() -> Input>,
-    /// Per-system-instance local state, keyed by TypeId.
-    locals: HashMap<TypeId, Box<dyn Any>>,
-    /// Cached resource indices resolved during [`System::prepare`].
+    locals: Vec<RefCell<Option<Box<dyn Any>>>>,
     indices: Vec<usize>,
-    /// Cached (resource_index, access_kind) for params that touch a resource,
-    /// resolved during [`System::prepare`]. Drives scheduler coherence mediation.
     accesses: Vec<(usize, AccessKind)>,
 }
 
@@ -651,32 +657,56 @@ pub trait Condition {
     /// Evaluates the condition against the current resource state.
     fn evaluate(&mut self, resources: &[RefCell<Box<dyn Any>>]) -> bool;
 
-    /// Resolves resource indices. Returns names of any missing resources.
-    fn prepare(&mut self, _index: &HashMap<TypeId, usize>) -> Vec<String> {
+    /// Resolves resource indices and validates params. Returns any errors.
+    fn prepare(
+        &mut self,
+        _index: &HashMap<TypeId, usize>,
+        _resources: &[RefCell<Box<dyn Any>>],
+    ) -> Vec<String> {
         Vec::new()
     }
 
-    /// Returns the condition's human-readable name for diagnostics and DOT output.
+    /// Resource accesses performed by this condition.
+    fn accesses(&self) -> &[(usize, AccessKind)] {
+        &[]
+    }
+
+    /// Evaluates with coherence mediation when `coh_index` is present.
+    fn evaluate_with_coherence(
+        &mut self,
+        resources: &[RefCell<Box<dyn Any>>],
+        coh_index: Option<usize>,
+    ) -> bool {
+        if let Some(ci) = coh_index {
+            crate::coherence::ensure_coherent(resources, ci, self.accesses(), self.name());
+        }
+        let result = self.evaluate(resources);
+        if let Some(ci) = coh_index {
+            crate::coherence::mark_writes(resources, ci, self.accesses());
+        }
+        result
+    }
+
+    /// Returns the condition's human-readable name.
     fn name(&self) -> &str {
         ""
     }
 }
 
-/// A type-erased wrapper around a boolean function that implements [`Condition`].
-///
-/// Created automatically by [`IntoCondition`] — users should not construct this directly.
+/// Wrapper converting a boolean function into a [`Condition`].
 pub struct FunctionCondition<Input, F> {
     f: F,
     marker: PhantomData<fn() -> Input>,
-    locals: HashMap<TypeId, Box<dyn Any>>,
+    locals: Vec<RefCell<Option<Box<dyn Any>>>>,
     indices: Vec<usize>,
+    accesses: Vec<(usize, AccessKind)>,
 }
 
-/// Converts a boolean function (with up to 5 [`SystemParam`] parameters) into a [`Condition`].
+/// Converts a boolean function (with up to 10 [`SystemParam`] parameters) into a [`Condition`].
 pub trait IntoCondition<Input> {
-    /// The concrete [`Condition`] type produced by this conversion.
+    /// Concrete [`Condition`] type produced by this conversion.
     type Condition: Condition;
-    /// Performs the conversion.
+    /// Converts `self` into a [`Condition`].
     fn into_condition(self) -> Self::Condition;
 }
 
@@ -686,6 +716,11 @@ impl_condition!(T1, T2);
 impl_condition!(T1, T2, T3);
 impl_condition!(T1, T2, T3, T4);
 impl_condition!(T1, T2, T3, T4, T5);
+impl_condition!(T1, T2, T3, T4, T5, T6);
+impl_condition!(T1, T2, T3, T4, T5, T6, T7);
+impl_condition!(T1, T2, T3, T4, T5, T6, T7, T8);
+impl_condition!(T1, T2, T3, T4, T5, T6, T7, T8, T9);
+impl_condition!(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10);
 
 impl_into_condition!();
 impl_into_condition!(T1);
@@ -693,13 +728,25 @@ impl_into_condition!(T1, T2);
 impl_into_condition!(T1, T2, T3);
 impl_into_condition!(T1, T2, T3, T4);
 impl_into_condition!(T1, T2, T3, T4, T5);
+impl_into_condition!(T1, T2, T3, T4, T5, T6);
+impl_into_condition!(T1, T2, T3, T4, T5, T6, T7);
+impl_into_condition!(T1, T2, T3, T4, T5, T6, T7, T8);
+impl_into_condition!(T1, T2, T3, T4, T5, T6, T7, T8, T9);
+impl_into_condition!(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10);
 
-// ─── ConditionalSystem ────────────────────────────────────────────────────────
-
-/// Wraps a system with a run condition. The system only runs when the condition returns true.
+/// Wraps a system with a run condition.
 pub struct ConditionalSystem<S: System, C: Condition> {
     system: S,
     condition: C,
+}
+
+impl<S: System + 'static, C: Condition + 'static> IntoSystem<CondMarker>
+    for ConditionalSystem<S, C>
+{
+    type System = Self;
+    fn into_system(self) -> Self::System {
+        self
+    }
 }
 
 impl<S: System, C: Condition> System for ConditionalSystem<S, C> {
@@ -708,12 +755,17 @@ impl<S: System, C: Condition> System for ConditionalSystem<S, C> {
             self.system.run(resources);
         }
     }
+    fn run_with_coherence(&mut self, resources: &[RefCell<Box<dyn Any>>], coh_index: Option<usize>) {
+        if self.condition.evaluate_with_coherence(resources, coh_index) {
+            self.system.run_with_coherence(resources, coh_index);
+        }
+    }
     fn prepare(
         &mut self,
         index: &HashMap<TypeId, usize>,
         resources: &[RefCell<Box<dyn Any>>],
     ) -> Vec<String> {
-        let mut missing = self.condition.prepare(index);
+        let mut missing = self.condition.prepare(index, resources);
         missing.extend(self.system.prepare(index, resources));
         missing
     }
@@ -1028,32 +1080,35 @@ impl System for SystemGroup {
             missing.extend(entry.system.prepare(index, resources));
         }
 
-        // Prepare loop condition
         if let Some(cond) = &mut self.loop_condition {
-            missing.extend(cond.prepare(index));
+            missing.extend(cond.prepare(index, resources));
         }
 
         missing
     }
 
     fn run(&mut self, resources: &[RefCell<Box<dyn Any>>]) {
+        self.run_with_coherence(resources, None);
+    }
+
+    fn run_with_coherence(&mut self, resources: &[RefCell<Box<dyn Any>>], coh_index: Option<usize>) {
         let max = self.info.max_iterations.unwrap_or(1);
         let mut iterations = 0;
 
         loop {
             for (idx, (entry, _)) in self.inner_systems.iter_mut().enumerate() {
                 let t0 = std::time::Instant::now();
-                entry.system.run(resources);
+                entry.system.run_with_coherence(resources, coh_index);
                 self.info.inner_timings[idx] += t0.elapsed().as_secs_f64();
             }
             iterations += 1;
 
             if let Some(cond) = &mut self.loop_condition {
-                if !cond.evaluate(resources) || iterations >= max {
+                if !cond.evaluate_with_coherence(resources, coh_index) || iterations >= max {
                     break;
                 }
             } else {
-                break; // no loop condition = single pass
+                break;
             }
         }
 
@@ -1093,7 +1148,7 @@ pub trait IntoScheduledSystem<M> {
     fn into_stored(self) -> StoredSystemEntry;
 }
 
-/// Plain function / closure with no ordering metadata.
+/// Plain function, closure, `SystemGroup`, or `ConditionalSystem` with no ordering metadata.
 impl<I, F: IntoSystem<I>> IntoScheduledSystem<FnMarker<I>> for F
 where
     F::System: 'static,
@@ -1114,26 +1169,7 @@ where
     }
 }
 
-/// ConditionalSystem — no ordering metadata.
-impl<S: System + 'static, C: Condition + 'static> IntoScheduledSystem<CondMarker>
-    for ConditionalSystem<S, C>
-{
-    fn into_stored(self) -> StoredSystemEntry {
-        let name = self.name().to_string();
-        let condition_name = self.condition_name().map(|s| s.to_string());
-        StoredSystemEntry {
-            system: Box::new(self),
-            name,
-            label: None,
-            befores: vec![],
-            afters: vec![],
-            requires: vec![],
-            condition_name,
-        }
-    }
-}
-
-/// SystemDescriptor — carries label / before / after metadata.
+/// SystemDescriptor carrying label and ordering metadata.
 impl<S: System + 'static> IntoScheduledSystem<DescMarker> for SystemDescriptor<S> {
     fn into_stored(self) -> StoredSystemEntry {
         let name = self.system.name().to_string();

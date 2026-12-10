@@ -359,16 +359,14 @@ pub enum TopologyPlan {
     Split(RoleTopology),
 }
 
-/// A stable, process-local digest of configuration bytes.
-///
-/// Used to cross-check that every rank of a single-binary launch parsed an
-/// identical configuration. `std`'s `DefaultHasher` uses fixed keys, so the
-/// same bytes hash to the same value on every rank of the same executable.
+/// Deterministic 64-bit FNV-1a digest of configuration bytes.
 pub fn config_digest(bytes: &[u8]) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    bytes.hash(&mut hasher);
-    hasher.finish()
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
 }
 
 /// Declarative bootstrap resolution failure. Every variant is a fail-closed

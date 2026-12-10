@@ -47,18 +47,17 @@
 
 use crate::multi::{MultiContext, Namespace, Participant};
 use crate::Physics;
-use grass_scheduler::{Res, ResMut, SystemParam};
+use grass_scheduler::SystemParam;
 use std::any::{Any, TypeId};
 use std::cell::{Ref, RefCell, RefMut};
-use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 
 // ─── MultiRes ──────────────────────────────────────────────────────────────────
 
-/// Read-only borrow of resource `T` from sub-App `NS`. Created
-/// automatically as a system parameter; derefs to `&T`.
+/// Read-only borrow of resource `T` from sub-App `NS`.
+// Drop order invariant: `inner` borrows from `_physics`, which borrows from `_participant`.
 pub struct MultiRes<'w, T: 'static, NS: Namespace> {
     inner: Ref<'w, T>,
     _physics: Ref<'w, Box<dyn Physics>>,
@@ -79,7 +78,7 @@ impl<'res, T: 'static, NS: Namespace> SystemParam for MultiRes<'res, T, NS> {
     fn retrieve<'r>(
         resources: &'r [RefCell<Box<dyn Any>>],
         index: usize,
-        _locals: *mut HashMap<TypeId, Box<dyn Any>>,
+        _local: &'r RefCell<Option<Box<dyn Any>>>,
     ) -> Self::Item<'r> {
         let context_guard = resources[index].borrow();
         let context = context_guard
@@ -104,13 +103,9 @@ impl<'res, T: 'static, NS: Namespace> SystemParam for MultiRes<'res, T, NS> {
             )
         });
 
-        // SAFETY: `inner_cell` is borrowed from `subapps`, which is
-        // borrowed from `outer`. Both `outer` and the resulting
-        // `Ref<T>` are stored in the same struct; as long as `outer`
-        // lives, `inner_cell`'s underlying address is valid (no one can
-        // mutate `SubApps` to drop or move the underlying `Physics` /
-        // its resource cell). Lifetime extension to 'r is therefore
-        // sound for the duration of the returned struct.
+        // SAFETY: `inner_cell` belongs to `physics`, which is borrowed from `participant`.
+        // Both `_physics` and `_participant` are stored in the returned `MultiRes` and dropped
+        // after `inner`, keeping the pointed-to `RefCell` alive and immovable for `'r`.
         let inner_cell_extended: &'r RefCell<Box<dyn Any>> = unsafe { &*(inner_cell as *const _) };
 
         let inner = Ref::map(inner_cell_extended.borrow(), |b| {
@@ -133,8 +128,8 @@ impl<'res, T: 'static, NS: Namespace> SystemParam for MultiRes<'res, T, NS> {
 
 // ─── MultiResMut ──────────────────────────────────────────────────────────────────
 
-/// Mutable borrow of resource `T` from sub-App `NS`. Created
-/// automatically as a system parameter; derefs to `&mut T`.
+/// Mutable borrow of resource `T` from sub-App `NS`.
+// Drop order invariant: `inner` borrows from `_physics`, which borrows from `_participant`.
 pub struct MultiResMut<'w, T: 'static, NS: Namespace> {
     inner: RefMut<'w, T>,
     _physics: Ref<'w, Box<dyn Physics>>,
@@ -162,7 +157,7 @@ impl<'res, T: 'static, NS: Namespace> SystemParam for MultiResMut<'res, T, NS> {
     fn retrieve<'r>(
         resources: &'r [RefCell<Box<dyn Any>>],
         index: usize,
-        _locals: *mut HashMap<TypeId, Box<dyn Any>>,
+        _local: &'r RefCell<Option<Box<dyn Any>>>,
     ) -> Self::Item<'r> {
         let context_guard = resources[index].borrow();
         let context = context_guard
@@ -176,6 +171,7 @@ impl<'res, T: 'static, NS: Namespace> SystemParam for MultiResMut<'res, T, NS> {
         });
         drop(context_guard);
         let participant_cell = Rc::as_ptr(&participant);
+        // SAFETY: `participant` is retained in the returned handle and dropped after `_physics`.
         let physics: Ref<'r, Box<dyn Physics>> = unsafe { (&*participant_cell).borrow() };
         physics.mark_resource_written(TypeId::of::<T>());
         let inner_cell = physics.resource_cell(TypeId::of::<T>()).unwrap_or_else(|| {
@@ -186,12 +182,7 @@ impl<'res, T: 'static, NS: Namespace> SystemParam for MultiResMut<'res, T, NS> {
             )
         });
 
-        // SAFETY: same invariant as `MultiRes::retrieve` — `outer` keeps
-        // SubApps borrowed for the whole lifetime of the struct, so
-        // `inner_cell`'s pointer remains valid. `borrow_mut` here gives
-        // exclusive access to T's cell; concurrent MultiRes<T, NS> /
-        // MultiResMut<T, NS> on the same (T, NS) pair is a programmer error
-        // and will RefCell-panic at runtime, just like normal Res/ResMut.
+        // SAFETY: Same lifetime-extension invariant as `MultiRes::retrieve`.
         let inner_cell_extended: &'r RefCell<Box<dyn Any>> = unsafe { &*(inner_cell as *const _) };
 
         let inner = RefMut::map(inner_cell_extended.borrow_mut(), |b| {
@@ -210,16 +201,4 @@ impl<'res, T: 'static, NS: Namespace> SystemParam for MultiResMut<'res, T, NS> {
     fn resource_type_id() -> Option<(TypeId, &'static str)> {
         Some((TypeId::of::<MultiContext>(), "grass_multi::MultiContext"))
     }
-}
-
-// Mark `_res` lifetime params unused so users don't have to spell them.
-// Already implicit via `'res` in the impl signature; nothing else to do.
-
-// Suppress unused-lifetime warnings on Res / ResMut imports — they're
-// here for documentation alignment with the accessor pair, not used
-// directly in this module.
-#[allow(dead_code)]
-fn _unused_imports() {
-    let _: fn(Res<u8>) = |_| {};
-    let _: fn(ResMut<u8>) = |_| {};
 }

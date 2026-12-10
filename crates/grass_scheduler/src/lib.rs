@@ -141,66 +141,19 @@ pub use param::*;
 pub use schedule::{BranchBuilder, OnMax, Schedule, ScheduleBuilder, ScheduleNode, ScheduleSeam};
 pub use snapshot::{restore_resource, snapshot_resource, Snapshot};
 
-// ─── Prelude ──────────────────────────────────────────────────────────────────
-
-/// The `grass_scheduler` prelude.
-///
-/// Re-exports the scheduler types most systems need — [`Res`], [`ResMut`],
-/// [`Local`], [`ScheduleSet`], the state/stage run conditions, and
-/// [`Scheduler`] itself — so a solver can pull them in with a single
-/// `use grass_scheduler::prelude::*;`.
+/// Common scheduler imports.
 pub mod prelude {
     pub use crate::{
-        apply_state_transitions,
-        check_stage_advance,
-        // Simulation states
-        conjugate_gradient,
-        first_stage_only,
-        in_stage,
-        in_state,
-        on_enter_stage,
-        on_enter_state,
-        picard_iteration,
-        // Resource access kind (read/write) surfaced to coherence mediation
-        AccessKind,
-        // Host<->device coherence mediation
-        CoherenceRegistry,
-        ConditionalSystem,
-        ConvergenceState,
-        CurrentState,
-        IntoScheduledSystem,
-        // System labels (typed keys, function handles, or migration strings)
-        IntoSystemLabel,
-        IterationError,
-        IterationReport,
-        LinearOperator,
-        Local,
-        MirrorBridge,
-        MirrorState,
-        NextState,
-        Res,
-        ResMut,
-        // Schedule phase trait (for user-definable schedule phases)
-        ScheduleSet,
-        // Core DI
-        Scheduler,
-        SchedulerManager,
-        SchedulerState,
-        // Stage enum trait
-        StageName,
-        StoredPhase,
-        // System ordering
-        SystemDescriptor,
-        // Run conditions
-        SystemExt,
-        // System groups
-        SystemGroup,
-        SystemGroupInfo,
-        SystemKey,
-        SystemLabel,
+        apply_state_transitions, chain_namespaces, check_stage_advance, conjugate_gradient,
+        first_stage_only, in_stage, in_state, on_enter_stage, on_enter_state, picard_iteration,
+        restore_resource, snapshot_resource, AccessKind, BranchBuilder, CoherenceRegistry,
+        ConditionalSystem, ConvergenceState, CurrentState, IntoScheduledSystem, IntoSystemLabel,
+        IterationError, IterationReport, LinearOperator, Local, MirrorBridge, MirrorState,
+        NextState, OnMax, Res, ResMut, Schedule, ScheduleBuilder, ScheduleSeam, ScheduleSet,
+        Scheduler, SchedulerManager, SchedulerState, Snapshot, StageName, StoredPhase,
+        SystemDescriptor, SystemExt, SystemGroup, SystemGroupInfo, SystemKey, SystemLabel,
         SystemParam,
     };
-    // Proc-macro derive (re-exported so users get it via the prelude).
     pub use grass_derive::ScheduleSet;
 }
 
@@ -364,9 +317,9 @@ mod tests {
             fn retrieve<'r>(
                 resources: &'r [RefCell<Box<dyn Any>>],
                 index: usize,
-                locals: *mut HashMap<TypeId, Box<dyn Any>>,
+                local: &'r RefCell<Option<Box<dyn Any>>>,
             ) -> Self::Item<'r> {
-                Validated(Res::<Probe>::retrieve(resources, index, locals))
+                Validated(Res::<Probe>::retrieve(resources, index, local))
             }
             fn resource_type_id() -> Option<(TypeId, &'static str)> {
                 Some((TypeId::of::<Probe>(), std::any::type_name::<Probe>()))
@@ -1002,5 +955,88 @@ mod tests {
         scheduler.run();
         let log = scheduler.get_resource_ref::<ExecutionLog>().unwrap();
         assert_eq!(log.0, vec!["A", "B"]);
+    }
+
+    #[test]
+    fn multiple_same_type_locals_are_independent_and_safe() {
+        fn two_locals(mut a: Local<u32>, mut b: Local<u32>, mut out: ResMut<MyResource>) {
+            *a += 1;
+            *b += 10;
+            out.0 = (*a + *b) as i32;
+        }
+        let mut scheduler = Scheduler::default();
+        scheduler.add_resource(MyResource(0));
+        scheduler.add_update_system(two_locals, TestSchedule::Force);
+        scheduler.organize_systems();
+        scheduler.run();
+        assert_eq!(scheduler.get_resource_ref::<MyResource>().unwrap().0, 11);
+        scheduler.run();
+        assert_eq!(scheduler.get_resource_ref::<MyResource>().unwrap().0, 22);
+    }
+
+    #[test]
+    fn run_if_supports_label_and_after_chaining() {
+        fn first(mut log: ResMut<ExecutionLog>) {
+            log.0.push("first");
+        }
+        fn second(mut log: ResMut<ExecutionLog>) {
+            log.0.push("second");
+        }
+        let mut scheduler = Scheduler::default();
+        scheduler.add_resource(ExecutionLog(Vec::new()));
+        scheduler.add_update_system(second.run_if(|| true).after("first_lbl"), TestSchedule::Force);
+        scheduler.add_update_system(first.run_if(|| true).label("first_lbl"), TestSchedule::Force);
+        scheduler.organize_systems();
+        scheduler.run();
+        assert_eq!(
+            scheduler.get_resource_ref::<ExecutionLog>().unwrap().0,
+            vec!["first", "second"]
+        );
+    }
+
+    #[test]
+    fn skipped_conditional_system_does_not_trigger_coherence_sync() {
+        struct NoopBridge;
+        impl MirrorBridge for NoopBridge {
+            fn download(&self, _resources: &[RefCell<Box<dyn Any>>]) {}
+        }
+        fn reader(_res: Res<MyResource>) {}
+
+        let mut reg = CoherenceRegistry::new();
+        reg.suppress_warnings = true;
+        reg.register(TypeId::of::<MyResource>(), Box::new(NoopBridge));
+        reg.mark_device_dirty(TypeId::of::<MyResource>());
+
+        let mut scheduler = Scheduler::default();
+        scheduler.add_resource(MyResource(0));
+        scheduler.add_resource(reg);
+        scheduler.add_update_system(reader.run_if(|| false), TestSchedule::Force);
+        scheduler.organize_systems();
+        scheduler.run();
+
+        let coh = scheduler.get_resource_ref::<CoherenceRegistry>().unwrap();
+        assert_eq!(coh.syncs(TypeId::of::<MyResource>()), 0);
+        assert_eq!(
+            coh.state(TypeId::of::<MyResource>()),
+            Some(MirrorState::DeviceDirty)
+        );
+    }
+
+    #[test]
+    fn repeated_phase_in_schedule_runs_every_occurrence() {
+        fn bump(mut res: ResMut<MyResource>) {
+            res.0 += 1;
+        }
+        let mut scheduler = Scheduler::default();
+        scheduler.add_resource(MyResource(0));
+        scheduler.add_update_system(bump, TestSchedule::Force);
+        let sched = Schedule::builder()
+            .then::<TestSchedule>()
+            .then::<TestSchedule>()
+            .build();
+        scheduler.set_schedule(sched);
+        scheduler.organize_systems();
+        scheduler.run();
+        assert_eq!(scheduler.get_resource_ref::<MyResource>().unwrap().0, 2);
     }
 }
