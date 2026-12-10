@@ -40,7 +40,7 @@ For fallible preflight, override `Plugin::try_build`; its default calls legacy
 `AppError::PluginBuild` and drains cleanup on failure. Register fallible setup
 with `add_fallible_setup_system(name, callback, phase)` and use `try_prepare` or
 `try_start`: callbacks stop at the first `AppError::SetupSystem`, no update pass
-runs, and cleanup is drained. This is deliberately MPI-free; an outer runner
+runs, and cleanup is drained. Error handling is MPI-free so an outer runner
 can use the error to coordinate termination across ranks.
 
 ## Example shape
@@ -89,7 +89,7 @@ impl PluginGroup for MyCustomPlugins {
 ```
 
 `disable::<P>()` is an ordered builder gate: any later `.add(P)` in the same
-chain is intentionally skipped, so a default group can be reused while replacing
+chain is skipped, so a default group can be reused while replacing
 one component. When debugging a group assembled from user choices, prefer
 `try_add_plugins(...)`; if a skipped plugin is still required by a later plugin's
 `Plugin::dependencies`, the returned `AppError::MissingDependencies` names both
@@ -99,7 +99,8 @@ the dependent plugin and the missing dependency.
 
 - [`grass_scheduler`](../grass_scheduler/) — the scheduler engine that `App` wraps.
 - [`grass_multi`](../grass_multi/) — extension trait `MultiAppExt` adds `add_subapp` /
-  `add_remote_subapp` and `tick_subapp` for cross-namespace coupling.
+  `add_remote_subapp`, and [`tick_subapp`](../grass_multi/src/multi.rs) drives sub-app
+  stepping for cross-namespace coupling.
 
 ## License
 
