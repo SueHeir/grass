@@ -1,10 +1,4 @@
-//! Geometry-agnostic routed exchange between solver roles.
-//!
-//! A coupling package decides each record's destination role-rank. GRASS only
-//! frames, transports, validates, and deterministically delivers those opaque
-//! records. Split MPI runs send non-empty frames directly between owner ranks;
-//! the [`RoleExchange`] root bridge remains the local-mode implementation and
-//! correctness oracle.
+//! Geometry-agnostic routed record exchange between solver roles.
 
 use crate::{RoleExchange, RoleExchangeError};
 use mpi::collective::{CommunicatorCollectives, SystemOperation};
@@ -16,10 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const MAGIC: &[u8; 4] = b"GRRT";
 const VERSION: u8 = 1;
 
-/// Tag period for the reused coupling context. The nonblocking barrier bounds
-/// the epoch spread between any two ranks to one, so any period `>= 2` keeps two
-/// concurrently live epochs from aliasing to the same tag; the headroom below
-/// stays well under the MPI tag upper bound.
+// NBX barrier bounds live round spread across ranks to <= 1, so any modulus >= 2 prevents tag aliasing.
 const EPOCH_TAG_MODULUS: u64 = 1024;
 
 /// Monotonic identifier for one coupling exchange.
@@ -100,8 +91,7 @@ impl RoutedRoleExchange {
         Self {
             backend: RoutedBackend::Sparse(MpiSparseRoutedExchange {
                 role: grass_mpi::get_mpi_world(),
-                // Keep coupling messages in a context isolated from both the
-                // role-local solver communicator and other GRASS transports.
+                // Isolated communicator context prevents coupling messages from matching solver traffic.
                 coupling: grass_mpi::get_mpi_world_raw().duplicate(),
                 peer_root,
                 peer_size,
@@ -126,52 +116,29 @@ impl RoutedRoleExchange {
         }
     }
 
-    /// Collectively exchange routed records and return only records addressed
-    /// to this role-rank.
+    /// Collectively exchanges routed records and returns those addressed to this rank in source-rank, record order.
     ///
-    /// Delivery order is deterministic: peer source role-rank order, followed
-    /// by each source's original record order. Empty outgoing lists still
-    /// participate in the collective.
-    ///
-    /// Failure is agreed across **both** roles: if any rank's round is invalid
-    /// — an out-of-range route, a stale epoch, a malformed frame, or a
-    /// transport fault — every rank returns an error rather than only the rank
-    /// that detected it. A rank whose own round was valid learns of a peer's
-    /// fault as [`RoutedExchangeError::PeerAborted`], so no rank walks into the
-    /// next collective while a peer has already bailed out.
+    /// Failure is agreed across both roles: valid ranks return [`RoutedExchangeError::PeerAborted`] if any peer failed.
     pub fn exchange(
         &self,
         epoch: CouplingEpoch,
         outgoing: &[RoutedPayload],
     ) -> Result<Vec<ReceivedPayload>, RoutedExchangeError> {
-        // Every rank must reach the failure-agreement collective, so compute
-        // this rank's outcome without letting any local fault return early past
-        // it. `exchange_local` still runs the data collective on all ranks
-        // before surfacing any error.
         let local_outcome = self.exchange_local(epoch, outgoing);
         let any_failed = self.agree_failure(local_outcome.is_err());
         match local_outcome {
-            // This rank has the actionable, specific diagnostic.
             Err(error) => Err(error),
-            // This rank was valid but a peer aborted; fail in lockstep with an
-            // actionable error rather than proceeding into the next collective.
             Ok(_) if any_failed => Err(RoutedExchangeError::PeerAborted),
             Ok(received) => Ok(received),
         }
     }
 
-    /// This rank's local exchange outcome. The data collective always completes
-    /// on every rank before an error is surfaced, so the caller can safely run
-    /// the cross-role failure agreement afterwards.
     fn exchange_local(
         &self,
         epoch: CouplingEpoch,
         outgoing: &[RoutedPayload],
     ) -> Result<Vec<ReceivedPayload>, RoutedExchangeError> {
-        // Do not return before the collective: one locally invalid route must
-        // not strand peer ranks inside the root bridge. Remember the error,
-        // participate with the diagnostic frame, then fail locally after the
-        // collective has completed.
+        // Defer returning local route errors until after the collective so peers do not deadlock.
         let local_error = outgoing.iter().find_map(|record| {
             (record.destination < 0 || record.destination >= self.peer_size()).then_some(
                 RoutedExchangeError::DestinationOutOfRange {
@@ -194,9 +161,6 @@ impl RoutedRoleExchange {
         deliver_frames(peer_frames, epoch, self.role_position())
     }
 
-    /// Reduce `local_failed` across every rank of both roles, returning `true`
-    /// if any rank failed. Delegated to whichever backend owns the isolated
-    /// coupling context.
     fn agree_failure(&self, local_failed: bool) -> bool {
         match &self.backend {
             RoutedBackend::RootBridge(exchange) => exchange.agree_failure(local_failed),
@@ -250,33 +214,15 @@ impl MpiSparseRoutedExchange {
             .map(|records| encode_frame(epoch, records))
             .collect();
 
-        // Retain one logical frame per peer source so the public delivery order
-        // and source identifiers exactly match the root-bridge oracle. Sources
-        // that route nothing to us keep their empty placeholder frame and are
-        // never transmitted on the wire.
+        // Placeholder empty frames preserve peer source indexing to match the root-bridge oracle.
         let mut received: Vec<Vec<u8>> = (0..self.peer_size)
             .map(|_| encode_frame(epoch, &[]))
             .collect();
 
-        // Nonblocking-consensus (NBX) dynamic sparse data exchange. Rather than
-        // a dense world-size all-to-all announcing every rank's per-destination
-        // frame length, each rank issues one synchronous nonblocking send per
-        // non-empty owner-to-owner route, drains incoming frames with matched
-        // probes, and enters a nonblocking barrier once its own sends are
-        // locally matched. The barrier completes only after every rank has
-        // entered, by which point every synchronous send has been matched and
-        // received. Metadata and wire traffic are therefore proportional to the
-        // number of non-empty routes, not to the world size.
-        //
-        // The coupling context is reused across calls, so every message is
-        // stamped with an exchange-local transport round and probed by that
-        // same tag. This keeps a rank that has already raced ahead from
-        // having its send stolen by a peer still draining the current epoch's
-        // `ANY_SOURCE` probe loop. The scientific epoch remains in the frame,
-        // where a mismatched caller can be received and diagnosed instead of
-        // deadlocking on a different MPI tag. The barrier ordering bounds the
-        // transport-round spread between ranks to one, so the small tag period
-        // cannot alias two concurrently live rounds.
+        // NBX sparse consensus: each rank posts issend only for non-empty routes, drains
+        // matched probes tagged by transport round (keeping scientific epoch inside the frame so
+        // mismatches diagnose instead of deadlocking), and enters ibarrier once its own sends
+        // are locally matched; ibarrier completes only after every send has been received.
         let transport_round = self.transport_round.fetch_add(1, Ordering::Relaxed);
         let tag = (transport_round % EPOCH_TAG_MODULUS) as mpi::Tag;
         let sends = by_destination
@@ -299,10 +245,6 @@ impl MpiSparseRoutedExchange {
             let mut sends_matched = sends == 0;
             let mut barrier: Option<mpi::request::Request<'static, ()>> = None;
             loop {
-                // Receive every frame currently deliverable in this epoch's
-                // tagged coupling context. Each peer source routes at most one
-                // frame to this rank, so placing it by source index is
-                // unambiguous.
                 while let Some(probe) = self
                     .coupling
                     .any_process()
@@ -338,10 +280,6 @@ impl MpiSparseRoutedExchange {
     }
 
     fn agree_failure(&self, local_failed: bool) -> bool {
-        // `coupling` is a duplicate of raw `MPI_COMM_WORLD` and therefore spans
-        // every rank of both roles. A logical-OR (max over 0/1) all-reduce lets
-        // one rank's fault abort every peer, on a context isolated from both
-        // role-local solver communicators.
         let local = u8::from(local_failed);
         let mut any = 0_u8;
         self.coupling
@@ -628,9 +566,6 @@ mod tests {
 
     #[test]
     fn locally_valid_round_aborts_when_a_peer_fails() {
-        // This rank's own round is entirely valid, but the both-role agreement
-        // reports a peer failure. It must abort in lockstep rather than return
-        // its (now meaningless) delivery and walk into the next collective.
         let epoch = CouplingEpoch(2);
         let mut fake = FakeRoleExchange::new(0, 1, vec![encode_frame(epoch, &[])]);
         fake.peer_failed = true;
@@ -643,8 +578,6 @@ mod tests {
 
     #[test]
     fn locally_failed_round_reports_its_own_actionable_error() {
-        // When this rank both fails locally and a peer fails, it keeps its own
-        // specific diagnostic instead of the generic peer-abort error.
         let epoch = CouplingEpoch(3);
         let mut fake = FakeRoleExchange::new(0, 1, vec![encode_frame(epoch, &[])]);
         fake.peer_failed = true;
@@ -669,8 +602,6 @@ mod tests {
             encode_frame(epoch, &[]),
             encode_frame(epoch, &[RoutedPayload::new(0, EntityId(43), vec![4, 3])]),
         ];
-        // This is the logical peer-frame vector reconstructed by the sparse
-        // backend after transmitting only sources 1 and 3.
         let mut sparse_frames = (0..4).map(|_| encode_frame(epoch, &[])).collect::<Vec<_>>();
         sparse_frames[1] = root_frames[1].clone();
         sparse_frames[3] = root_frames[3].clone();

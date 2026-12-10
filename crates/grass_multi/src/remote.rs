@@ -1,47 +1,6 @@
-//! [`RemoteMirrorPhysics`] — a sub-App whose resources are pumped over a
-//! [`Transport`] to/from a peer process each iter.
+//! Cross-process [`RemoteMirrorPhysics`] sub-App backed by a [`Transport`].
 //!
-//! The mirror owns a tiny [`grass_app::App`] purely for the resources
-//! that cross the wire. [`Multi`](crate::Multi) /
-//! [`MultiRes`](crate::MultiRes) / [`MultiResMut`](crate::MultiResMut)
-//! can read or write those resources via [`Physics::resource_cell`] just
-//! like a local sub-App's resources — coupling systems can't tell which
-//! is which. The peer steps on its own; this side's [`Physics::step`]
-//! just sends every `send_each_iter` payload then receives every
-//! `recv_each_iter` payload.
-//!
-//! The MPMD boundary lives only at registration:
-//!
-//! ```rust,ignore
-//! // Local: one App per physics, parent ticks them.
-//! parent.add_subapp("dem", dem_app);
-//!
-//! // Remote: empty mirror App + transport pumps. Multi access from any
-//! // parent system reads the mirror's freshly-pumped resources, identical
-//! // to the local case.
-//! parent.add_remote_subapp("dem", transport)
-//!     .send_at_setup::<DemCriticalDt>()
-//!     .send_each_iter::<SphereSet>()
-//!     .recv_each_iter::<SphereForceSet>();
-//! ```
-//!
-//! ## Send/recv ordering inside one mirror
-//!
-//! Every `send_*` registered on this side fires *before* every `recv_*`,
-//! both inside `prepare()` (setup pumps) and inside `step()` (per-iter
-//! pumps). Registration order is preserved within each list.
-//!
-//! Both peers send first, both peers recv second — fine as long as
-//! messages fit in the wire's send buffer (true for typical MPI eager-mode
-//! / TCP socket buffer / in-memory `mpsc`). Very large payloads with
-//! tiny buffers could deadlock; document accordingly when you ship one.
-//!
-//! ## Wire format
-//!
-//! Every payload is a [`Transport::send`] of exactly the bytes
-//! [`Wire::pack`] produced for the registered type. No framing, no type
-//! tag — just the payload. The peer must unpack the same types in the
-//! same order.
+//! All registered sends run in registration order before receives during both setup and step pumps.
 
 use crate::physics::{Physics, StepResult};
 use crate::transport::{Transport, TransportError};
@@ -52,9 +11,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
 
-/// Type-erased "pack T from this App's resource into bytes" closure.
 type PackFn = Box<dyn Fn(&App) -> Vec<u8> + Send + Sync>;
-/// Type-erased "unpack bytes into this App's T resource" closure.
 type UnpackFn = Box<
     dyn Fn(&mut App, &[u8], &str, RemotePumpPhase, usize) -> Result<(), RemoteUnpackError>
         + Send
@@ -358,21 +315,9 @@ impl From<RemoteUnpackError> for RemotePumpError {
     }
 }
 
-/// A sub-App backed by a [`Transport`] to a peer process.
-///
-/// Wraps an empty `App` whose resources mirror those of the peer's local
-/// resources. [`Physics::prepare`] runs the one-shot handshake (setup
-/// pumps); [`Physics::step`] runs the per-iter pumps. [`Physics::resource_cell`]
-/// delegates to the inner App so [`Multi`](crate::Multi) reads work
-/// transparently.
-///
-/// Construct via [`crate::MultiAppExt::add_remote_subapp`] — the builder
-/// chain populates the pump lists, then drop registers the physics into the
-/// parent's [`SubApps`](crate::SubApps).
+/// Sub-App whose resources are replicated over a [`Transport`] to a peer process.
 pub struct RemoteMirrorPhysics {
     name: String,
-    /// Holds the wire-replicated resources. `inner.run()` is never called —
-    /// the App is just a typed resource bag.
     inner: App,
     transport: Box<dyn Transport>,
     senders_at_setup: Vec<PackFn>,
@@ -387,10 +332,7 @@ pub struct RemoteMirrorPhysics {
 }
 
 impl RemoteMirrorPhysics {
-    /// Creates a mirror physics under `name`, backed by `transport` for
-    /// cross-process resource replication. The pump lists start empty;
-    /// populate them via the [`MultiAppExt::add_remote_subapp`](crate::MultiAppExt::add_remote_subapp)
-    /// builder chain before registration.
+    /// Creates an empty mirror physics under `name`, backed by `transport`.
     pub fn new(name: impl Into<String>, transport: Box<dyn Transport>) -> Self {
         Self {
             name: name.into(),
@@ -408,10 +350,7 @@ impl RemoteMirrorPhysics {
         }
     }
 
-    /// Register `T` as a setup-time send. The inner App gets `T::default()`
-    /// pre-populated so callers writing to `Multi::write::<T>(ns)` between
-    /// builder chain and first prepare see a sane value, not a missing
-    /// resource.
+    /// Registers `T` as a setup-time send, pre-populating `T::default()` if absent.
     pub fn add_send_at_setup<T: Default + Wire + 'static>(&mut self) {
         self.ensure_resource::<T>();
         self.coherence
@@ -421,7 +360,7 @@ impl RemoteMirrorPhysics {
         self.senders_at_setup.push(Box::new(pack_resource::<T>));
         self.sender_types_at_setup.push(TypeId::of::<T>());
     }
-    /// Register `T` as a setup-time recv.
+    /// Registers `T` as a setup-time receive.
     pub fn add_recv_at_setup<T: Default + Wire + 'static>(&mut self) {
         self.ensure_resource::<T>();
         self.register_receiver::<T>();
@@ -429,7 +368,7 @@ impl RemoteMirrorPhysics {
             .push(Box::new(unpack_into_resource::<T>));
         self.receiver_types_at_setup.push(TypeId::of::<T>());
     }
-    /// Register `T` as a per-iter send.
+    /// Registers `T` as a per-iteration send.
     pub fn add_send_each_iter<T: Default + Wire + 'static>(&mut self) {
         self.ensure_resource::<T>();
         self.coherence
@@ -439,7 +378,7 @@ impl RemoteMirrorPhysics {
         self.senders_each_iter.push(Box::new(pack_resource::<T>));
         self.sender_types_each_iter.push(TypeId::of::<T>());
     }
-    /// Register `T` as a per-iter recv.
+    /// Registers `T` as a per-iteration receive.
     pub fn add_recv_each_iter<T: Default + Wire + 'static>(&mut self) {
         self.ensure_resource::<T>();
         self.register_receiver::<T>();
@@ -448,10 +387,7 @@ impl RemoteMirrorPhysics {
         self.receiver_types_each_iter.push(TypeId::of::<T>());
     }
 
-    /// Register `T` as a resource on the mirror without any wire pump.
-    /// Useful when a parent system writes to `Multi::write::<T>(ns)` for
-    /// a mirror namespace but the data doesn't need to cross the wire
-    /// (write-only scratch on the mirror side; reads happen on the peer).
+    /// Registers `T` on the mirror without a wire pump.
     pub fn add_local_resource<T: Default + 'static>(&mut self) {
         self.ensure_resource::<T>();
     }
@@ -466,8 +402,7 @@ impl RemoteMirrorPhysics {
         state.fresh = false;
     }
 
-    /// Return the mirror-local coherence metadata for `T`, if `T` participates
-    /// in a wire pump. This inspection is local and never touches transport.
+    /// Returns mirror-local coherence metadata for `T` if it participates in a wire pump.
     pub fn resource_coherence<T: 'static>(&self) -> Option<RemoteResourceCoherence> {
         self.coherence
             .borrow()
@@ -479,8 +414,6 @@ impl RemoteMirrorPhysics {
             })
     }
 
-    /// Drop a `T::default()` into the inner App if no `T` is registered yet.
-    /// Idempotent — safe to call from every builder method.
     fn ensure_resource<T: Default + 'static>(&mut self) {
         if self.inner.get_mut_resource(TypeId::of::<T>()).is_none() {
             self.inner.add_resource(T::default());
@@ -563,21 +496,11 @@ impl Physics for RemoteMirrorPhysics {
         self.try_step().unwrap_or_else(|err| panic!("{err}"))
     }
 
-    // `Physics::resume` intentionally uses the default atomic step. A future
-    // distributed seam protocol must exchange stable seam IDs explicitly;
-    // local scheduler cursor state is never inferred through a mirror.
-
     fn is_done(&self) -> bool {
-        // The peer signals its own done-ness via its own scheduler; the
-        // mirror never reports done. Use a separate transport message or a
-        // user-defined `recv_each_iter::<Bool>` if you need the peer's
-        // done-state on this side.
         false
     }
 
-    fn cleanup(&mut self) {
-        // Peer cleanup is the peer's responsibility; the wire just stops.
-    }
+    fn cleanup(&mut self) {}
 
     fn resource_cell(&self, ty: TypeId) -> Option<&RefCell<Box<dyn Any>>> {
         self.inner.resource_cell(ty)
@@ -600,8 +523,6 @@ impl Physics for RemoteMirrorPhysics {
         }
     }
 }
-
-// ─── Pack / unpack helpers (monomorphised per T) ────────────────────────────
 
 fn pack_resource<T: Wire + 'static>(app: &App) -> Vec<u8> {
     let cell = app.resource_cell(TypeId::of::<T>()).unwrap_or_else(|| {

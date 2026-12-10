@@ -18,22 +18,9 @@ pub trait RoleExchange: Send + Sync + 'static {
     /// Collectively exchange one local interface shard for all peer shards.
     fn exchange(&self, local: &[u8]) -> Result<Vec<Vec<u8>>, RoleExchangeError>;
 
-    /// Agree across **both** coupled roles on whether any rank failed this
-    /// round. Returns `true` if any participating rank in either role reports
-    /// `local_failed`.
+    /// Collectively agrees across both roles whether any rank failed this round.
     ///
-    /// This must be collective over every rank of both roles on a context
-    /// isolated from solver traffic. It exists so a fault local to one rank
-    /// (an invalid route, a stale epoch, a malformed frame) tears the whole
-    /// coupled exchange down in lockstep instead of leaving peers that
-    /// succeeded blocked inside the *next* collective. Callers run it after
-    /// the data collective has completed on every rank, so no fault can skip
-    /// it.
-    ///
-    /// The default performs no cross-rank coordination and echoes the local
-    /// flag; correctness-first MPI and local-thread backends override it. A
-    /// custom implementation that cannot coordinate keeps today's behaviour
-    /// rather than gaining the guarantee.
+    /// Returns `true` if any rank in either role reports `local_failed`; default echoes `local_failed`.
     fn agree_failure(&self, local_failed: bool) -> bool {
         local_failed
     }
@@ -61,9 +48,6 @@ impl RoleExchange for LocalRoleExchange {
     }
 
     fn agree_failure(&self, local_failed: bool) -> bool {
-        // The two local roles run as paired threads; swap failure flags over
-        // the same in-memory channel the shards travelled on so a fault in one
-        // role aborts the other in lockstep.
         self.0.send(&[u8::from(local_failed)]);
         let peer = self.0.recv();
         local_failed || peer.first().copied().unwrap_or(0) != 0
@@ -89,10 +73,7 @@ impl MpiRoleExchange {
     pub fn new(peer_root: i32, peer_size: i32) -> Self {
         Self {
             role: grass_mpi::get_mpi_world(),
-            // Every rank constructs the runner at the same bootstrap point, so
-            // this collective duplicate creates an isolated message context.
-            // Solver traffic on either role communicator cannot match coupling
-            // traffic even when libraries use MPI's default tag.
+            // Isolated communicator context prevents coupling messages from matching solver traffic.
             coupling: grass_mpi::get_mpi_world_raw().duplicate(),
             peer_root,
             peer_size,
@@ -145,10 +126,6 @@ impl RoleExchange for MpiRoleExchange {
     }
 
     fn agree_failure(&self, local_failed: bool) -> bool {
-        // `coupling` is a duplicate of raw `MPI_COMM_WORLD`, so it spans every
-        // rank of both roles. A logical-OR (max over 0/1) all-reduce here lets
-        // one rank's fault abort every peer without ever matching solver-role
-        // traffic.
         let local = u8::from(local_failed);
         let mut any = 0_u8;
         self.coupling

@@ -1,17 +1,4 @@
-//! The [`Physics`] trait — uniform interface for one steppable sub-App.
-//!
-//! Concrete impls in this crate: [`AppPhysics`] wraps a
-//! [`grass_app::App`] for the local case;
-//! [`RemoteMirrorPhysics`](crate::RemoteMirrorPhysics) wraps a
-//! [`Transport`](crate::Transport) for the cross-process case. Both slot
-//! into the parent's [`SubApps`](crate::SubApps) machinery uniformly, so
-//! `tick_subapp` and the [`Multi`](crate::Multi) /
-//! [`MultiRes`](crate::MultiRes) / [`MultiResMut`](crate::MultiResMut)
-//! SystemParams treat them identically.
-//!
-//! Cross-namespace SystemParams reach into a physics's resources via
-//! [`Physics::resource_cell`], which exposes the raw
-//! `RefCell<Box<dyn Any>>` so the typed accessors can downcast.
+//! Uniform [`Physics`] trait for steppable local and remote sub-Apps.
 
 use grass_app::App;
 use std::any::{Any, TypeId};
@@ -29,13 +16,7 @@ pub enum PhysicsProgress {
 /// Outcome of one [`Physics::step`] call.
 #[derive(Debug, Clone, Copy)]
 pub struct StepResult {
-    /// **Reserved — not yet consumed by this crate.** Intended to read `true`
-    /// when this substep finished a full timestep, so the orchestrator could
-    /// fire couplers / write outputs / advance shared time on that boundary
-    /// (single-stage Euler → every substep; RK3 → every third). Today every
-    /// [`Physics::step`] impl hard-codes `true` and nothing reads the field;
-    /// couplers run on the parent schedule's phase boundaries instead. Don't
-    /// rely on it discriminating substeps until a consumer lands.
+    /// Reserved flag indicating whether the substep completed a full timestep (currently always `true`).
     pub completed_full_step: bool,
 }
 
@@ -49,46 +30,34 @@ impl Default for StepResult {
 
 /// Uniform interface for a steppable physics subsystem managed by [`SubApps`](crate::SubApps).
 pub trait Physics: 'static {
-    /// Stable identifier (e.g. `"cfd"`, `"dem"`) used for accessor lookups.
+    /// Stable namespace identifier (e.g. `"cfd"`, `"dem"`).
     fn name(&self) -> &str;
 
-    /// Run any one-shot setup (organize systems, run setup-phase systems,
-    /// initialize SchedulerManager). Called once by the orchestrator before
-    /// the first [`step`](Self::step).
+    /// Run one-shot initialization before the first [`step`](Self::step).
     fn prepare(&mut self);
 
-    /// Advance one internal substep. Whoever drives the parent schedule
-    /// decides how many times per outer iter this is called — typically
-    /// once per [`tick_subapp(name, n)`](crate::tick_subapp) registration.
+    /// Advance one internal substep.
     fn step(&mut self) -> StepResult;
 
-    /// Advance to the next exported seam or finish one timestep. Physics
-    /// implementations without seam support remain atomic by default.
+    /// Advance to the next exported seam or finish one timestep (atomic by default).
     fn resume(&mut self) -> PhysicsProgress {
         self.step();
         PhysicsProgress::Complete
     }
 
-    /// Returns `true` if this subsystem has signalled it's done (e.g. by a
-    /// `system_check_done` setting `SchedulerManager::state = End`).
+    /// Returns `true` if this subsystem has signalled termination.
     fn is_done(&self) -> bool;
 
-    /// Run any cleanup hooks (e.g. `finalize_mpi`). Called once by the
-    /// orchestrator after the loop ends.
+    /// Run cleanup hooks once after the simulation loop ends.
     fn cleanup(&mut self);
 
-    /// Raw access to a resource cell by [`TypeId`]. Returns `None` if no
-    /// resource of that type is registered. Cross-namespace SystemParams
-    /// (`Multi` / `MultiRes` / `MultiResMut`) downcast through this.
+    /// Raw resource cell by [`TypeId`], or `None` if unregistered.
     fn resource_cell(&self, ty: TypeId) -> Option<&RefCell<Box<dyn Any>>>;
 
     /// Validate that a cross-namespace read may observe this resource.
-    /// Local physics are always readable; remote mirrors override this to
-    /// reject reads whose receive slot has not completed a pump.
     fn validate_resource_read(&self, _ty: TypeId, _type_name: &'static str) {}
 
-    /// Record a cross-namespace mutable borrow. Remote mirrors use this to
-    /// track values changed locally since their last successful send.
+    /// Record a cross-namespace mutable borrow of this resource.
     fn mark_resource_written(&self, _ty: TypeId) {}
 
     /// Mutable access to the underlying local [`App`], or `None` for remote mirrors.
@@ -97,8 +66,7 @@ pub trait Physics: 'static {
     }
 }
 
-/// Wraps a [`grass_app::App`] as a [`Physics`]. Each physics owns its own
-/// App, its own scheduler, and its own resource store — the "isolated" mode.
+/// Wraps a local [`grass_app::App`] as a [`Physics`].
 pub struct AppPhysics {
     name: String,
     app: App,
@@ -106,8 +74,7 @@ pub struct AppPhysics {
 }
 
 impl AppPhysics {
-    /// Wrap an existing App. Plugins must already be added; the orchestrator
-    /// will call [`prepare`](Physics::prepare) before the first step.
+    /// Wraps an existing [`App`] under `name`.
     pub fn new(name: impl Into<String>, app: App) -> Self {
         Self {
             name: name.into(),
@@ -116,15 +83,12 @@ impl AppPhysics {
         }
     }
 
-    /// Borrow the underlying App. Useful from couplers and tests when raw
-    /// access is needed (e.g. to register an additional resource after
-    /// construction).
+    /// Borrows the underlying [`App`].
     pub fn app(&self) -> &App {
         &self.app
     }
 
-    /// Borrow the underlying App mutably. Most users should not need this —
-    /// the orchestrator drives the lifecycle.
+    /// Mutably borrows the underlying [`App`].
     pub fn app_mut(&mut self) -> &mut App {
         &mut self.app
     }
@@ -143,10 +107,6 @@ impl Physics for AppPhysics {
     }
 
     fn step(&mut self) -> StepResult {
-        // SchedulerManager state-driven full-step detection is integrator-
-        // specific; without that hook we conservatively return true (every
-        // call is the boundary). Callers that care about RK substeps can
-        // peek at SolverState directly through `Multi` / `MultiRes`.
         self.app.run();
         StepResult {
             completed_full_step: true,

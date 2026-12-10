@@ -1,33 +1,4 @@
-//! Cross-process [`Transport`] — a byte channel between two coupled
-//! binaries.
-//!
-//! [`RemoteMirrorPhysics`](crate::RemoteMirrorPhysics) drives a `Transport`
-//! to ship resource payloads to a peer process each iter. Two impls ship
-//! in this crate:
-//!
-//!   - [`LocalTransport`] — paired in-memory `mpsc` channels, for tests
-//!     that exercise the full register-pump-recv flow without spawning
-//!     processes.
-//!   - [`MpiInterCommTransport`] — point-to-point on `MPI_COMM_WORLD` via
-//!     absolute rank; for MPMD launches like
-//!     `mpirun -np 1 ./a : -np 1 ./b`. Behind the `mpi` feature.
-//!
-//! For other wires (TCP, ZeroMQ, shared memory), implement [`Transport`]
-//! yourself and pass the impl to
-//! [`MultiAppExt::add_remote_subapp`](crate::MultiAppExt::add_remote_subapp).
-//!
-//! ## Wire model
-//!
-//! `try_send(&[u8])` ships one opaque payload; `try_recv() -> Vec<u8>`
-//! blocks until the peer ships one. Framing, ordering, and serialization
-//! are the caller's problem — `RemoteMirrorPhysics` handles them via
-//! [`Wire`](crate::Wire) impls on each registered resource type. A
-//! transport just shuffles bytes.
-//!
-//! The infallible `send` / `recv` helpers remain for simple call sites, but
-//! they panic with the same diagnostic returned by the fallible API. Remote
-//! coupling code should use `try_send` / `try_recv` so disconnects can be
-//! reported with sub-App, pump phase, and direction context.
+//! Bidirectional byte [`Transport`] trait and built-in in-memory / MPI implementations.
 
 #[cfg(feature = "mpi")]
 use std::collections::VecDeque;
@@ -144,13 +115,7 @@ impl Transport for Box<dyn Transport> {
     }
 }
 
-// ─── LocalTransport: in-memory bidirectional channel ─────────────────────────
-
-/// Two ends of an in-memory transport, for testing without a real network.
-///
-/// `LocalTransport::pair()` returns `(server_side, client_side)`; the
-/// two behave like a paired socket: `server.send(...)` is read by
-/// `client.recv()` and vice versa.
+/// Paired in-memory [`Transport`] backed by `mpsc` channels.
 pub struct LocalTransport {
     incoming: Mutex<Receiver<Vec<u8>>>,
     outgoing: Mutex<Sender<Vec<u8>>>,
@@ -201,19 +166,7 @@ impl Transport for LocalTransport {
     }
 }
 
-// ─── MpiInterCommTransport: MPMD launch, point-to-point on MPI_COMM_WORLD ──
-
-/// MPMD-style coupling transport over MPI. Use when both binaries launch
-/// via a single `mpirun -np N1 ./a : -np N2 ./b` so they share
-/// `MPI_COMM_WORLD`. Each side constructs an `MpiInterCommTransport`
-/// pointing at its peer's rank in the shared world. No true
-/// `MPI_Intercomm_create` is used — rsmpi's intercomm support is uneven,
-/// and for explicit coupling addressing the peer by absolute world rank
-/// is enough.
-///
-/// MVP assumes single coupling rank pair (rank 0 of each app talks to
-/// its counterpart). For multi-rank participants construct one transport
-/// per coupling pair on each rank.
+/// Point-to-point MPI [`Transport`] addressing a peer by absolute rank in `MPI_COMM_WORLD`.
 #[cfg(feature = "mpi")]
 pub struct MpiInterCommTransport {
     world: mpi::topology::SimpleCommunicator,
@@ -221,22 +174,16 @@ pub struct MpiInterCommTransport {
     pending: Mutex<VecDeque<Vec<u8>>>,
 }
 
-// SAFETY: rsmpi's SimpleCommunicator is `!Send`/`!Sync` because it wraps
-// a raw `MPI_Comm` handle. In practice every grass App is
-// single-threaded — MPI calls happen from the same thread the universe
-// was initialized on, and `Transport`'s send/recv take `&self`, with the
-// orchestrator holding the only reference.
+// SAFETY: GRASS executes MPI calls on a single thread; `Transport` requires Send + Sync.
 #[cfg(feature = "mpi")]
 unsafe impl Send for MpiInterCommTransport {}
+// SAFETY: See `Send` impl above.
 #[cfg(feature = "mpi")]
 unsafe impl Sync for MpiInterCommTransport {}
 
 #[cfg(feature = "mpi")]
 impl MpiInterCommTransport {
-    /// Construct from the peer's **absolute** rank in `MPI_COMM_WORLD`.
-    /// Uses `grass_mpi::get_mpi_world_raw` so the transport always
-    /// addresses raw WORLD ranks even after `init_app_color` has split
-    /// this binary's intra-comm out.
+    /// Creates a transport targeting `peer_rank` in raw `MPI_COMM_WORLD`.
     pub fn new(peer_rank: i32) -> Self {
         let world = grass_mpi::get_mpi_world_raw();
         Self {
