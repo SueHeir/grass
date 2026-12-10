@@ -19,8 +19,6 @@ fn run_child() {
     let runtime = MpiRuntime::initialize(topology).unwrap();
     let assignment = runtime.assignment();
     let backend = runtime.solver_backend();
-    // A second accessor must duplicate the role-local communicator, rather
-    // than accidentally falling back to raw MPI_COMM_WORLD.
     let duplicate_backend = runtime.solver_backend();
     let _comm_f = runtime.solver_comm_fortran_handle();
 
@@ -35,9 +33,7 @@ fn run_child() {
         rank => panic!("unexpected raw-world rank {rank}"),
     }
 
-    // Repeated role-local synchronization must neither mix the unequal role
-    // domains nor poison later operations on independently duplicated comms.
-    // Summing raw world ranks makes cross-role leakage immediately visible.
+    // Summing raw world ranks over role-local communicators detects cross-role leakage.
     let expected_world_rank_sum = match assignment.name() {
         "dem" => 0.0 + 1.0,
         "cfd" => 2.0 + 3.0 + 4.0,
