@@ -12,3 +12,4 @@ import GrassProof.NbxPlacement
 import GrassProof.StatefulSchedule
 import GrassProof.Oscillator
 import GrassProof.DispatchSource
+import GrassProof.ResourceAccess
