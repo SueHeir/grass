@@ -86,8 +86,13 @@ impl OuterIteration {
             }
         }
 
-        for (x, r) in self.x.iter_mut().zip(&res) {
-            *x += self.omega * r;
+        if self.relax == Relaxation::Fixed(1.0) {
+            // Reconstructing the raw output as x + (x_tilde - x) can lose small values.
+            self.x.copy_from_slice(x_tilde);
+        } else {
+            for (x, r) in self.x.iter_mut().zip(&res) {
+                *x += self.omega * r;
+            }
         }
 
         self.prev_res = Some(res);
@@ -131,7 +136,7 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
 }
 
 fn l2(v: &[f64]) -> f64 {
-    dot(v, v).sqrt()
+    v.iter().copied().fold(0.0, f64::hypot)
 }
 
 /// Returns a system that advances [`OuterIteration`] using `read_output`/`write_input` and ends the scheduler when done.
@@ -272,5 +277,40 @@ mod tests {
             aitken.iters(),
             fixed.iters()
         );
+    }
+}
+
+#[cfg(test)]
+mod fleet_regression {
+    use super::{OuterIteration, Relaxation};
+
+    #[test]
+    fn picard_returns_raw_output_with_preupdate_residual() {
+        let mut it = OuterIteration::new(vec![1.0], Relaxation::Fixed(1.0), 0.0, 2);
+        assert_eq!(it.observe(&[1e-17]), &[1e-17]);
+        assert_eq!(it.residual_norm(), 1.0);
+        assert!(!it.converged());
+    }
+
+    #[test]
+    fn damping_changes_the_step_not_the_residual() {
+        let mut it = OuterIteration::new(vec![1.0], Relaxation::Fixed(0.5), 0.0, 2);
+        assert_eq!(it.observe(&[1e-17]), &[0.5]);
+        assert_eq!(it.residual_norm(), 1.0);
+    }
+
+    #[test]
+    fn tiny_residual_does_not_signal_convergence() {
+        let mut it = OuterIteration::new(vec![0.0], Relaxation::Fixed(1.0), 0.0, 2);
+        it.observe(&[1e-200]);
+        assert_eq!(it.residual_norm(), 1e-200);
+        assert!(!it.converged());
+    }
+
+    #[test]
+    fn large_residual_norm_stays_finite() {
+        let mut it = OuterIteration::new(vec![0.0], Relaxation::Fixed(1.0), 0.0, 2);
+        it.observe(&[1e200]);
+        assert_eq!(it.residual_norm(), 1e200);
     }
 }
