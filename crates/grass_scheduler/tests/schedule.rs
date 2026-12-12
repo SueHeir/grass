@@ -750,3 +750,87 @@ fn mixing_whole_enum_and_per_variant_for_same_type_panics() {
         .build();
     s.set_schedule(sched);
 }
+
+#[test]
+#[ignore = "requires lake build in proof/; run by Lean CI"]
+fn dispatch_matches_lean() {
+    let oracle = std::process::Command::new("lake")
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../proof"))
+        .args(["env", "lean", "--run", "DispatchCases.lean"])
+        .output()
+        .expect("run Lean dispatch model");
+    assert!(
+        oracle.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&oracle.stdout),
+        String::from_utf8_lossy(&oracle.stderr)
+    );
+    let cases = String::from_utf8(oracle.stdout).unwrap();
+    let mut seen = std::collections::HashSet::new();
+    for line in cases.lines() {
+        let (plan, events) = line.split_once(':').unwrap();
+        assert!(seen.insert(plan), "duplicate plan {plan}");
+        let steps: Vec<_> = events.split(';').collect();
+        assert_eq!(steps.len(), plan.len());
+        for replace in [false, true] {
+            for resume in [false, true] {
+                let mut s = Scheduler::default();
+                s.add_resource(EventLog::default());
+                s.add_update_system(push_first, Stage::First);
+                s.add_update_system(push_second, Stage::Second);
+                s.add_update_system(push_b, Stage::Second);
+                s.add_update_system(push_a, A::Run);
+                if replace {
+                    s.set_schedule(Schedule::builder().then::<A>().then::<Stage>().build());
+                    s.organize_systems();
+                    s.run();
+                    assert_eq!(drain_log(&s), ["A", "first", "second", "B"]);
+                }
+                let seams = ["one", "two", "three"];
+                let mut builder = Schedule::builder();
+                for (i, key) in plan.chars().enumerate() {
+                    builder = match key {
+                        '1' => builder.then_variant(Stage::First),
+                        '2' => builder.then_variant(Stage::Second),
+                        '3' => builder.then_variant(Stage::Third),
+                        'S' => builder.then::<Stage>(),
+                        'A' => builder.then::<A>(),
+                        _ => panic!("unknown selector {key}"),
+                    };
+                    if resume {
+                        builder = builder.export_seam(seams[i]);
+                    }
+                }
+                s.set_schedule(builder.build());
+                s.add_update_system(push_third, Stage::Third);
+                s.organize_systems();
+                let context = format!("{plan}, replace={replace}, resume={resume}");
+                let mut expected = if replace {
+                    vec!["A", "first", "second", "B"]
+                } else {
+                    vec![]
+                };
+                for (i, step) in steps.iter().enumerate() {
+                    expected.extend(step.split_whitespace());
+                    if resume {
+                        assert_eq!(
+                            s.resume(),
+                            ScheduleProgress::Yielded(ScheduleSeam::new(seams[i])),
+                            "{context}"
+                        );
+                        assert_eq!(drain_log(&s), expected, "{context}, seam {i}");
+                    }
+                }
+                if resume {
+                    assert_eq!(s.resume(), ScheduleProgress::Complete, "{context}");
+                } else {
+                    s.run();
+                }
+                assert_eq!(drain_log(&s), expected, "{context}");
+                assert_eq!(s.timing_steps(), 1 + usize::from(replace), "{context}");
+            }
+        }
+    }
+    // Variant plans and whole-type plans overlap exactly on A, AA and AAA.
+    assert_eq!(seen.len(), 4 + 16 + 64 + 2 + 4 + 8 - 3);
+}

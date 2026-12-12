@@ -3,9 +3,9 @@ name: Lean 4 Proofs
 on:
   push:
     branches: [main]
-    paths: ["proof/**", ".github/workflows/lean.yml"]
+    paths: ["proof/**", "crates/grass_scheduler/**", "crates/grass_derive/**", "Cargo.toml", ".github/workflows/lean.yml"]
   pull_request:
-    paths: ["proof/**", ".github/workflows/lean.yml"]
+    paths: ["proof/**", "crates/grass_scheduler/**", "crates/grass_derive/**", "Cargo.toml", ".github/workflows/lean.yml"]
 
 jobs:
   lean:
@@ -41,3 +41,6 @@ jobs:
               throwError "No GrassProof declarations found"
             IO.println s!"Verified {checked} GrassProof declarations: zero sorryAx, standard axioms only."
           EOF
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Compare scheduler execution with Lean
+        run: cargo test -p grass_scheduler --test schedule -- --include-ignored

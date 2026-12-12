@@ -147,27 +147,16 @@ See [`examples/oscillator_mpmd`](examples/oscillator_mpmd/README.md) and [`examp
 
 ## Formally Verified Core
 
-Unit tests can check 4 ranks, a couple of nested coupling seams, and a handful of test graphs—but they can't exhaustively rule out subtle deadlocks, tag wraparound bugs, or skipped phases at scale. What actually matters for a simulation framework comes down to two questions:
+Lean 4 checks properties of mathematical models of the GRASS runtime. The models cover arbitrary input sizes under their stated assumptions; the Rust implementation is tested separately. See the [proof index and verification commands](proof/README.md).
 
-1. **Can you express real numerical patterns natively**—explicit stepping, implicit Picard/Aitken outer loops, adaptive-`dt` rollback, Strang splitting, `m:n` multi-rate subcycling, and `K`-way multiphysics—without solvers knowing about each other? **Proved** constructively for those four coupling families and structured single-solver integrators.
-2. **Does the runtime preserve your math without breaking** across arbitrary graph sizes, rank counts `P ≥ 1`, nesting depths, and tag wraparound rounds? **Proved unboundedly** in Lean 4 (**170 theorems**, zero `sorry`, standard Lean axioms only):
+- **Order and cycles ([`TopoSort.lean`](proof/GrassProof/TopoSort.lean)):** Kahn's algorithm detects cycles and gives a deterministic FIFO order for acyclic graphs. The proof starts from a graph, not Rust labels.
+- **Seam resumption ([`Schedule.lean`](proof/GrassProof/Schedule.lean)):** Interrupted and uninterrupted evaluation agree for nested schedules with pure predicates.
+- **Phase dispatch ([`Dispatch.lean`](proof/GrassProof/Dispatch.lean)):** Each phase visit selects exactly the matching type and optional variant, in registry order. CI compares Lean predictions with Rust event logs, including at exported seams.
+- **Host–device coherence ([`Coherence.lean`](proof/GrassProof/Coherence.lean)):** Mediation protects declared host accesses and skips the bodies of disabled systems. This requires accurate access declarations.
+- **MPI routing ([`RoutedExchange.lean`](proof/GrassProof/RoutedExchange.lean)):** The model covers NBX progress, tag reuse, delivery order and collective failure agreement. The progress bound counts productive steps, not unsuccessful MPI polls.
+- **Placement ([`Placement.lean`](proof/GrassProof/Placement.lean)):** Local and split executions agree given compatible solver steps, reductions, predicates and transport. The model includes Lie–Trotter, Strang, multi-rate and Picard/Aitken coupling.
 
-- **Order & cycles ([`TopoSort.lean`](proof/GrassProof/TopoSort.lean)):** Kahn's sort always produces a valid dependency order, detects every cycle, and breaks ties deterministically.
-- **Seam resumption ([`Schedule.lean`](proof/GrassProof/Schedule.lean)):** Pausing and resuming an arbitrarily nested tree of `Sequence`/`Branch`/`Loop`/`Rollback` at coupling seams never skips a phase, double-runs a phase, un-latches a branch, or corrupts a loop counter.
-- **Host–device coherence ([`Coherence.lean`](proof/GrassProof/Coherence.lean)):** No host system or condition ever reads stale `DeviceDirty` data, skipped `run_if` systems never trigger downloads, and self-managed GPU kernels stay hands-off.
-- **MPI routing ([`RoutedExchange.lean`](proof/GrassProof/RoutedExchange.lean)):** NBX sparse exchange never deadlocks, modulo tags never collide across wraparound, delivery order matches the root-bridge oracle, and a single-rank error fails every rank in lockstep.
-- **Local ≡ MPI ([`Placement.lean`](proof/GrassProof/Placement.lean)):** Running coupled solvers locally in one process vs split across `P` MPI ranks produces the exact same trajectory.
-
-To verify the Rust code itself alongside the proofs, **Miri** executes the non-MPI workspace crates under both Stacked Borrows and Tree Borrows with zero UB ([`miri.yml`](.github/workflows/miri.yml)), paired with live multi-rank OpenMPI integration tests ([`ci.yml`](.github/workflows/ci.yml)) and Lean 4 checks in CI ([`lean.yml`](.github/workflows/lean.yml)). See [`proof/README.md`](proof/README.md) for the full module index and Rust anchors.
-
-```console
-cd proof && lake build
-cargo +nightly miri test -p grass_scheduler -p grass_app -p grass_io -p grass_multi
-```
-
-> **Scope note:** The Lean 4 proofs verify formal specifications modeled directly on GRASS's Rust algorithms—not automatic extraction from `rustc` output. OpenMPI's C FFI is verified by multi-rank integration tests rather than Miri, and verifying the scheduler/coupler says nothing about the numerical accuracy of a specific physics model built on top.
-
----
+[Lean CI](.github/workflows/lean.yml) checks the proofs for placeholders and nonstandard axioms. [Miri](.github/workflows/miri.yml) checks exercised non-MPI Rust paths for undefined behavior, and [Rust CI](.github/workflows/ci.yml) runs multi-rank OpenMPI tests. These checks do not prove arbitrary Rust callbacks, the MPI implementation or physical accuracy.
 
 ## Pick Your Starting Point
 
