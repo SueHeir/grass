@@ -646,9 +646,9 @@ impl Scheduler {
 
     /// Executes one timestep following the installed [`Schedule`].
     pub fn run_with_schedule(&mut self) {
-        let mut sched = self
+        let sched = self
             .schedule
-            .take()
+            .as_ref()
             .expect("Scheduler::run_with_schedule called without an installed Schedule");
         assert!(
             !schedule::contains_exported_seam(&sched.root),
@@ -658,6 +658,7 @@ impl Scheduler {
             self.schedule_execution,
             ExecutionState::NotStarted
         ));
+        let mut sched = self.schedule.take().unwrap();
         let mut state = ExecutionState::NotStarted;
         let progress = self.advance_node(&mut sched.root, &mut state);
         debug_assert!(matches!(progress, NodeProgress::Complete));

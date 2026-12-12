@@ -57,7 +57,7 @@ jobs:
           EOF
       - uses: dtolnay/rust-toolchain@stable
       - name: Compare scheduler execution with Lean
-        run: cargo test -p grass_scheduler --test schedule --test topo --test predicate_coherence -- --include-ignored
+        run: cargo test -p grass_scheduler --test schedule --test topo --test predicate_coherence --test exported_seams --test stateful_schedule -- --include-ignored
       - name: Install OpenMPI
         run: |
           sudo apt-get update

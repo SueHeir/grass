@@ -384,3 +384,29 @@ fn replacing_schedule_after_nested_yield_is_rejected() {
     assert!(matches!(s.resume(), ScheduleProgress::Yielded(_)));
     s.set_schedule(Schedule::builder().build());
 }
+
+#[test]
+fn rejected_run_preserves_schedule_and_cursor() {
+    for suspended in [true, false] {
+        let mut s = scheduler();
+        if suspended {
+            assert!(matches!(s.resume(), ScheduleProgress::Yielded(_)));
+        }
+        let before = log(&s);
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.run())).is_err());
+        assert!(s.has_schedule(), "rejected run dropped the schedule");
+        assert_eq!(log(&s), before);
+        assert_eq!(s.timing_steps(), 0);
+        if !suspended {
+            assert!(matches!(s.resume(), ScheduleProgress::Yielded(_)));
+        }
+        assert_eq!(
+            s.resume(),
+            ScheduleProgress::Yielded(grass_scheduler::ScheduleSeam::new("after-b"))
+        );
+        assert_eq!(log(&s), ["a", "b"]);
+        assert_eq!(s.resume(), ScheduleProgress::Complete);
+        assert_eq!(log(&s), ["a", "b", "c"]);
+        assert_eq!(s.timing_steps(), 1);
+    }
+}

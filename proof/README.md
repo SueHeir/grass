@@ -8,7 +8,7 @@ From the repository root, with Lean, Rust and Open MPI installed:
 
 ```sh
 (cd proof && lake build)
-cargo test -p grass_scheduler --test schedule --test topo --test predicate_coherence -- --include-ignored
+cargo test -p grass_scheduler --test schedule --test topo --test predicate_coherence --test exported_seams --test stateful_schedule -- --include-ignored
 cargo test -p grass_multi --features mpi --test bridge_failure --test routed_lean -- --include-ignored
 ```
 
@@ -21,6 +21,14 @@ cargo test -p grass_multi --features mpi --test bridge_failure --test routed_lea
 [DispatchCases.lean](DispatchCases.lean) enumerates all 95 legal sequences of length one through three over three variants, their whole type and another whole type. Mixing a whole type with its own variants is invalid. The fixture has two systems in one variant and one late registration. [The Rust test](../crates/grass_scheduler/tests/schedule.rs) runs each sequence fresh and after replacing a completed schedule, both uninterrupted and yielding after every phase. It compares the ordered log at each yield and completion, plus the completed step count. The test requires Lean, so ordinary Cargo runs skip it.
 
 Negative control: against scheduler commit `998270d`, scheduling only the first variant emitted five events instead of one. With the type-and-variant fix in `13864f6`, all 380 executions match. This is regression evidence, not a general refinement proof.
+
+## Stateful conditions and resumption
+
+[StatefulSchedule](GrassProof/StatefulSchedule.lean) models each condition check as one event that updates memory and saves a decision. First-match branches and bounded loops read that decision without repeating the check. With all effects in the modeled state and no external changes at seams, `resume_correct` proves that resuming to completion matches direct execution in final state, ordered checks and phases, and terminal outcome.
+
+[StatefulCases.lean](StatefulCases.lean) varies three repeating two-call conditions and loop limits from zero to three, including rollback on exhaustion. [The Rust test](../crates/grass_scheduler/tests/stateful_schedule.rs) checks 256 configurations over two consecutive timesteps in both uninterrupted and resumable modes. It compares condition results, phase logs and step counts, plus seam IDs at yields. The 2,032 `resume()` observations include completions.
+
+On `07965d0`, both [the exported-seam test](../crates/grass_scheduler/tests/exported_seams.rs) and Lean-driven case 129 reproduced a rejected `run()` dropping the installed schedule. Both now pass: after catching the rejection, the caller can resume without losing its place. This is a Rust recovery regression test, not part of the theorem or a general panic-safety guarantee.
 
 ## Ordering, coherence and bridge failures
 
@@ -43,7 +51,7 @@ Before the fixes, the singleton ran instead of reporting a cycle, built-in predi
 | Module | Rust anchor | What the proof requires |
 |---|---|---|
 | [TopoSort](GrassProof/TopoSort.lean) | [topo_sort_group](../crates/grass_scheduler/src/param/mod.rs) | Kahn FIFO ordering and cycle detection start from an adjacency list. TopoLabels connects ordering constraints and the unconstrained shortcut to this graph. |
-| [Schedule](GrassProof/Schedule.lean) | [advance_node](../crates/grass_scheduler/src/manager/mod.rs) | Nested sequence, branch, loop and rollback resumption uses pure predicates. Stateful Rust conditions must be modeled separately. |
+| [Schedule](GrassProof/Schedule.lean) | [advance_node](../crates/grass_scheduler/src/manager/mod.rs) | Nested sequence, branch, loop and rollback resumption uses pure predicates. StatefulSchedule represents condition effects explicitly before reading each decision. |
 | [Dispatch](GrassProof/Dispatch.lean) | [set_schedule and run_phase](../crates/grass_scheduler/src/manager/mod.rs) | Type tokens and variant indices reflect Rust identity. Namespace metadata does not select systems. |
 | [Coherence](GrassProof/Coherence.lean) | [CoherenceRegistry](../crates/grass_scheduler/src/coherence.rs) | Mirror safety covers declared accesses and modeled traces, not whether each predicate declares every read. |
 | [RoutedExchange](GrassProof/RoutedExchange.lean) | [exchange](../crates/grass_multi/src/routed_exchange.rs) | NBX termination bounds productive transitions, not empty polls. Tag safety and oracle delivery use transport hypotheses. Failure agreement assumes ranks reach the collective. |
