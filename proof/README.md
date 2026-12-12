@@ -9,7 +9,7 @@ From the repository root, with Lean, Rust and Open MPI installed:
 ```sh
 (cd proof && lake build)
 cargo test -p grass_scheduler --test schedule --test topo --test predicate_coherence -- --include-ignored
-cargo test -p grass_multi --features mpi --test bridge_failure -- --include-ignored
+cargo test -p grass_multi --features mpi --test bridge_failure --test routed_lean -- --include-ignored
 ```
 
 [Lean CI](../.github/workflows/lean.yml) also checks the axiom dependencies of every imported `GrassProof` declaration. Only `propext`, `Classical.choice` and `Quot.sound` are allowed.
@@ -30,6 +30,14 @@ Negative control: against scheduler commit `998270d`, scheduling only the first 
 
 Before the fixes, the singleton ran instead of reporting a cycle, built-in predicates skipped downloads, and the malformed-frame test timed out with only the receiving root entering agreement on that side.
 
+## Sparse routed exchange (NBX)
+
+[NbxPolling](GrassProof/NbxPolling.lean) allows each poll to take zero or more modeled steps. Under the transport hypotheses, every trace eventually stabilizes. On a nonempty communicator, completion also requires global fairness: if a step is enabled, the state must eventually change. Without fairness, even an empty round can stall forever.
+
+[NbxPlacement](GrassProof/NbxPlacement.lean) packs both roles’ traffic into one round. With valid peer destinations and fair polling on a nonempty communicator, both roles eventually receive exactly the placement oracle’s records, in peer-source rank order and in send order within each source.
+
+[RoutedCases.lean](RoutedCases.lean) generates sends and expected receives for seven patterns (35 role/rank rows), including empty traffic, a 256 KiB payload and duplicate records. [The Rust test](../crates/grass_multi/tests/routed_lean.rs) matched the ordered source ranks, entity IDs and payload bytes on five Open MPI ranks (2 + 3) across 1,027 rounds. As a negative control, temporarily reversing the received order in the test produced the first mismatch on rank 0 of both roles in round 2. This was an injected error, not a prior defect.
+
 ## Model boundaries
 
 | Module | Rust anchor | What the proof requires |
@@ -39,4 +47,6 @@ Before the fixes, the singleton ran instead of reporting a cycle, built-in predi
 | [Dispatch](GrassProof/Dispatch.lean) | [set_schedule and run_phase](../crates/grass_scheduler/src/manager/mod.rs) | Type tokens and variant indices reflect Rust identity. Namespace metadata does not select systems. |
 | [Coherence](GrassProof/Coherence.lean) | [CoherenceRegistry](../crates/grass_scheduler/src/coherence.rs) | Mirror safety covers declared accesses and modeled traces, not whether each predicate declares every read. |
 | [RoutedExchange](GrassProof/RoutedExchange.lean) | [exchange](../crates/grass_multi/src/routed_exchange.rs) | NBX termination bounds productive transitions, not empty polls. Tag safety and oracle delivery use transport hypotheses. Failure agreement assumes ranks reach the collective. |
+| [NbxPolling](GrassProof/NbxPolling.lean) | [exchange](../crates/grass_multi/src/routed_exchange.rs) | The model assumes MPI progress through fairness. It neither proves fairness for an MPI implementation nor bounds idle polls. |
+| [NbxPlacement](GrassProof/NbxPlacement.lean) | [exchange and deliver_frames](../crates/grass_multi/src/routed_exchange.rs) | A transport must read source slots from a reachable, completed NBX round with correctly packed traffic. This discharges the placement transport requirement, not the solver or reduction assumptions. |
 | [Placement](GrassProof/Placement.lean) | [multi](../crates/grass_multi/src/multi.rs), [runner](../crates/grass_multi/src/runner.rs) | Local/split equivalence assumes compatible solver steps, reductions, predicates, seam behavior and transport. It does not establish floating-point equivalence for arbitrary solvers. |

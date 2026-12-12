@@ -62,7 +62,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libopenmpi-dev openmpi-bin
-      - name: Compare MPI bridge failures with Lean
+      - name: Compare MPI bridge failures and sparse delivery with Lean
         env:
           OMPI_MCA_rmaps_base_oversubscribe: "1"
-        run: cargo test -p grass_multi --features mpi --test bridge_failure -- --include-ignored
+        run: cargo test -p grass_multi --features mpi --test bridge_failure --test routed_lean -- --include-ignored
