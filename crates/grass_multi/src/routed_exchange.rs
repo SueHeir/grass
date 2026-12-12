@@ -126,7 +126,7 @@ impl RoutedRoleExchange {
         outgoing: &[RoutedPayload],
     ) -> Result<Vec<ReceivedPayload>, RoutedExchangeError> {
         let local_outcome = self.exchange_local(epoch, outgoing);
-        let any_failed = self.agree_failure(local_outcome.is_err());
+        let any_failed = self.agree_failure(epoch, local_outcome.is_err());
         match local_outcome {
             Err(error) => Err(error),
             Ok(_) if any_failed => Err(RoutedExchangeError::PeerAborted),
@@ -162,10 +162,10 @@ impl RoutedRoleExchange {
         deliver_frames(peer_frames, epoch, self.role_position())
     }
 
-    fn agree_failure(&self, local_failed: bool) -> bool {
+    fn agree_failure(&self, epoch: CouplingEpoch, local_failed: bool) -> bool {
         match &self.backend {
             RoutedBackend::RootBridge(exchange) => exchange.agree_failure(local_failed),
-            RoutedBackend::Sparse(exchange) => exchange.agree_failure(local_failed),
+            RoutedBackend::Sparse(exchange) => exchange.agree_failure(epoch, local_failed),
         }
     }
 }
@@ -280,12 +280,15 @@ impl MpiSparseRoutedExchange {
         Ok(received)
     }
 
-    fn agree_failure(&self, local_failed: bool) -> bool {
-        let local = u8::from(local_failed);
-        let mut any = 0_u8;
+    fn agree_failure(&self, epoch: CouplingEpoch, local_failed: bool) -> bool {
+        // Silent ranks have no wire epoch to check. Reduce both extrema alongside
+        // the failure flag: max(!epoch) is the complement of min(epoch).
+        let local = [u64::from(local_failed), epoch.0, !epoch.0];
+        let mut global = [0_u64; 3];
         self.coupling
-            .all_reduce_into(&local, &mut any, SystemOperation::max());
-        any != 0
+            .all_reduce_into(&local, &mut global, SystemOperation::max());
+        let [failed, max_epoch, inverted_min_epoch] = global;
+        failed != 0 || max_epoch != !inverted_min_epoch
     }
 }
 
