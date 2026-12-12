@@ -506,12 +506,13 @@ impl Scheduler {
                 heads[i + 1]
             ));
         }
-        if tails.len() >= 2 {
-            out.push_str(&format!(
-                "    {} -> {} [color=green, style=bold, label=\"run loop\", constraint=false];\n",
-                tails.last().unwrap(),
-                heads.first().unwrap()
-            ));
+        if self.update_systems.len() >= 2 {
+            if let (Some(tail), Some(head)) = (tails.last(), heads.first()) {
+                out.push_str(&format!(
+                    "    {} -> {} [color=green, style=bold, label=\"run loop\", constraint=false];\n",
+                    tail, head
+                ));
+            }
         }
         if !setup_groups.is_empty() && !heads.is_empty() {
             let last_setup = setup_groups.last().unwrap();
@@ -922,5 +923,78 @@ mod tests {
         assert!(stage1_block.contains("on_drain_stage"));
         assert!(stage1_block.contains("run_if: on_enter_state(Drain)"));
         assert!(stage1_block.contains("run_if: on_enter_stage(drain)"));
+    }
+}
+
+#[cfg(test)]
+mod fleet_regression {
+    use crate::{ScheduleSet, Scheduler};
+
+    #[derive(Clone, Copy, Debug)]
+    struct Phase;
+
+    impl ScheduleSet for Phase {
+        fn to_index(&self) -> u32 {
+            0
+        }
+
+        fn name(&self) -> &'static str {
+            "Update"
+        }
+    }
+
+    fn first() {}
+    fn second() {}
+
+    #[test]
+    fn flat_single_phase_closes_loop_from_second_to_first() {
+        let mut scheduler = Scheduler::default();
+        scheduler.add_update_system(first, Phase);
+        scheduler.add_update_system(second, Phase);
+        scheduler.organize_systems();
+
+        let dot = scheduler.render_dot();
+        assert!(dot.contains("update_0 -> update_1 "));
+        let loops: Vec<_> = dot.lines().filter(|l| l.contains("label=\"run loop\"")).collect();
+        assert_eq!(loops.len(), 1);
+        assert!(loops[0].trim_start().starts_with("update_1 -> update_0 "));
+    }
+
+    #[test]
+    fn flat_single_system_has_no_self_loop() {
+        let mut scheduler = Scheduler::default();
+        scheduler.add_update_system(first, Phase);
+        scheduler.organize_systems();
+
+        let dot = scheduler.render_dot();
+        assert!(dot.contains("update_0 ["));
+        assert!(!dot.contains("update_0 -> update_0 "));
+    }
+
+    #[test]
+    fn flat_setup_only_has_no_update_edges() {
+        let mut scheduler = Scheduler::default();
+        scheduler.add_setup_system(first, Phase);
+        scheduler.add_setup_system(second, Phase);
+        scheduler.organize_systems();
+
+        let dot = scheduler.render_dot();
+        assert!(dot.contains("setup_0 -> setup_1 "));
+        assert!(!dot.contains("label=\"start run\""));
+        assert!(!dot.contains("label=\"run loop\""));
+    }
+
+    #[test]
+    fn flat_one_group_with_two_inner_systems_has_no_outer_loop() {
+        let mut scheduler = Scheduler::default();
+        let group = crate::SystemGroup::new("pair")
+            .add_system(first, Phase)
+            .add_system(second, Phase);
+        scheduler.add_update_system(group, Phase);
+        scheduler.organize_systems();
+
+        let dot = scheduler.render_dot();
+        assert!(dot.contains("update_0_g0 -> update_0_g1 "));
+        assert!(!dot.contains("label=\"run loop\""));
     }
 }
