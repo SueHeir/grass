@@ -1,3 +1,4 @@
+import GrassProof.Snapshot
 import GrassProof.Schedule
 
 namespace GrassProof.StatefulSchedule
@@ -116,3 +117,90 @@ theorem resume_correct (e : Effects σ P G) (p : Program P G) (s : σ × Bool) :
   rw [exported_seam_resumption_equivalence, lower_correct]
 
 end GrassProof.StatefulSchedule
+
+namespace GrassProof.StatefulSchedule.Checkpoint
+open Schedule
+
+inductive Op where
+  | save | step | restore | clear
+  deriving DecidableEq, Repr
+
+def effects (target : Nat) : Effects (Snapshot Nat) Op Unit where
+  phase
+    | .save => Snapshot.save
+    | .step => fun s => { s with live := s.live + 1 }
+    | .restore => Snapshot.restore
+    | .clear => Snapshot.clear
+  check _ s := (s, s.live == target)
+
+def body : Program Op Unit := .seq (.phase .step) (.seam "trial")
+
+def undo : Program Op Unit :=
+  .seq (.seam "undo") (.seq (.phase .restore) (.seam "restored"))
+
+/-- Save once outside the loop. Only the explicit fallback restores the slot. -/
+def plan (limit : Nat) : Program Op Unit :=
+  .seq (.phase .save) (.repeatUntil body () limit undo)
+
+def trials : Nat → List (Event Op Unit)
+  | 0 => []
+  | n+1 => .inl .step :: .inr () :: trials n
+
+private theorem exhausted (n x v target : Nat) (h : target ≤ x ∨ x + n < target) :
+    iterate (effects target) (run (effects target) body) () (run (effects target) undo)
+      n (⟨x, some v⟩, false) =
+      .complete (⟨v, none⟩, false) (trials n ++ [.inl .restore]) := by
+  induction n generalizing x with
+  | zero => rfl
+  | succ n ih =>
+    have ne : x + 1 ≠ target := by omega
+    have next := ih (x+1) (by omega)
+    rw [iterate]
+    simp [body, run, after, effects, beq_eq_false_iff_ne.mpr ne,
+      EvalResult.prependTrace, trials] at next ⊢
+    rw [next]
+
+private theorem lastCheck (n x v target : Nat) (h : x + (n+1) = target) :
+    iterate (effects target) (run (effects target) body) () (run (effects target) undo)
+      (n+1) (⟨x, some v⟩, false) =
+      .complete (⟨target, some v⟩, true) (trials (n+1)) := by
+  induction n generalizing x with
+  | zero =>
+    subst target
+    simp [iterate, body, run, after, effects, EvalResult.prependTrace, trials]
+  | succ n ih =>
+    have ne : x + 1 ≠ target := by omega
+    have next := ih (x+1) (by omega)
+    rw [iterate]
+    simp [body, run, after, effects, beq_eq_false_iff_ne.mpr ne,
+      EvalResult.prependTrace, trials] at next ⊢
+    rw [next]
+
+/-- A target outside the checked interval triggers exactly one explicit restore. -/
+theorem resume_exhausted (s : Snapshot Nat) (limit target : Nat)
+    (h : target ≤ s.live ∨ s.live + limit < target) :
+    resumeToCompletion (semantics (effects target)) (lower (plan limit)) (s, false) =
+      .complete (⟨s.live, none⟩, false) (.inl .save :: (trials limit ++ [.inl .restore])) := by
+  rw [resume_correct, plan, run, run, after, run]
+  change ResumeResult.ofEval (EvalResult.prependTrace [.inl Op.save]
+    (iterate (effects target) (run (effects target) body) () (run (effects target) undo)
+      limit (⟨s.live, some s.live⟩, false))) = _
+  rw [exhausted _ _ _ _ h]
+  rfl
+
+/-- Zero iterations dispatch directly to rollback, even at the target. -/
+theorem resume_zero (s : Snapshot Nat) (target : Nat) :
+    resumeToCompletion (semantics (effects target)) (lower (plan 0)) (s, false) =
+      .complete (⟨s.live, none⟩, false) [.inl .save, .inl .restore] :=
+  resume_exhausted s 0 target (by omega)
+
+/-- A true final check keeps the tentative value and leaves the save available. -/
+theorem resume_final_check (s : Snapshot Nat) (n : Nat) :
+    resumeToCompletion (semantics (effects (s.live + (n+1)))) (lower (plan (n+1))) (s, false) =
+      .complete (⟨s.live + (n+1), some s.live⟩, true) (.inl .save :: trials (n+1)) := by
+  rw [resume_correct, plan, run, run, after, run]
+  rw [show (effects (s.live + (n+1))).phase .save s = ⟨s.live, some s.live⟩ from rfl]
+  rw [lastCheck _ _ _ _ rfl]
+  rfl
+
+end GrassProof.StatefulSchedule.Checkpoint
