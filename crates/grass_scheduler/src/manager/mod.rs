@@ -1,8 +1,9 @@
 //! Scheduler runtime, lifecycle manager, and state/stage run conditions.
 
 use crate::{
-    schedule, CoherenceRegistry, Condition, IntoCondition, IntoScheduledSystem, IntoSystem, Local,
-    OnMax, ResMut, Schedule, ScheduleNode, ScheduleSet, StoredPhase, StoredSystemEntry, System,
+    schedule, AccessKind, CoherenceRegistry, Condition, IntoCondition, IntoScheduledSystem,
+    IntoSystem, Local, OnMax, ResMut, Schedule, ScheduleNode, ScheduleSet, StoredPhase,
+    StoredSystemEntry, System,
 };
 use std::any::{Any, TypeId};
 use std::cell::RefCell;
@@ -88,11 +89,33 @@ impl<S: Clone + PartialEq + 'static> NextState<S> {
     }
 }
 
+#[derive(Default)]
+struct PredicateRead {
+    access: Option<(usize, AccessKind)>,
+}
+
+impl PredicateRead {
+    fn prepare<T: 'static>(&mut self, index: &HashMap<TypeId, usize>) -> Vec<String> {
+        self.access = index
+            .get(&TypeId::of::<T>())
+            .map(|&slot| (slot, AccessKind::Read));
+        if self.access.is_some() {
+            vec![]
+        } else {
+            vec![std::any::type_name::<T>().to_string()]
+        }
+    }
+
+    fn index(&self) -> usize {
+        self.access.expect("condition not prepared").0
+    }
+}
+
 /// Run condition returned by [`in_state`].
 pub struct InStateCondition<S: Clone + PartialEq + 'static> {
     target: S,
     cond_name: String,
-    index: usize,
+    read: PredicateRead,
 }
 
 /// Disambiguation marker for the [`InStateCondition`] [`IntoCondition`] impl.
@@ -100,7 +123,7 @@ pub struct InStateMarker;
 
 impl<S: Clone + PartialEq + 'static> Condition for InStateCondition<S> {
     fn evaluate(&mut self, resources: &[RefCell<Box<dyn Any>>]) -> bool {
-        let borrow = resources[self.index].borrow();
+        let borrow = resources[self.read.index()].borrow();
         let current = borrow
             .downcast_ref::<CurrentState<S>>()
             .expect("in_state: CurrentState<S> resource type mismatch");
@@ -111,14 +134,10 @@ impl<S: Clone + PartialEq + 'static> Condition for InStateCondition<S> {
         index: &HashMap<TypeId, usize>,
         _resources: &[RefCell<Box<dyn Any>>],
     ) -> Vec<String> {
-        let tid = TypeId::of::<CurrentState<S>>();
-        match index.get(&tid) {
-            Some(&idx) => {
-                self.index = idx;
-                vec![]
-            }
-            None => vec![std::any::type_name::<CurrentState<S>>().to_string()],
-        }
+        self.read.prepare::<CurrentState<S>>(index)
+    }
+    fn accesses(&self) -> &[(usize, AccessKind)] {
+        self.read.access.as_slice()
     }
     fn name(&self) -> &str {
         &self.cond_name
@@ -140,7 +159,7 @@ pub fn in_state<S: Clone + PartialEq + std::fmt::Debug + 'static>(
     InStateCondition {
         target,
         cond_name,
-        index: usize::MAX,
+        read: PredicateRead::default(),
     }
 }
 
@@ -148,7 +167,7 @@ pub fn in_state<S: Clone + PartialEq + std::fmt::Debug + 'static>(
 pub struct OnEnterStateCondition<S: Clone + PartialEq + 'static> {
     target: S,
     cond_name: String,
-    index: usize,
+    read: PredicateRead,
     was_active: bool,
 }
 
@@ -157,7 +176,7 @@ pub struct OnEnterStateMarker;
 
 impl<S: Clone + PartialEq + 'static> Condition for OnEnterStateCondition<S> {
     fn evaluate(&mut self, resources: &[RefCell<Box<dyn Any>>]) -> bool {
-        let borrow = resources[self.index].borrow();
+        let borrow = resources[self.read.index()].borrow();
         let current = borrow
             .downcast_ref::<CurrentState<S>>()
             .expect("on_enter_state: CurrentState<S> resource type mismatch");
@@ -171,14 +190,10 @@ impl<S: Clone + PartialEq + 'static> Condition for OnEnterStateCondition<S> {
         index: &HashMap<TypeId, usize>,
         _resources: &[RefCell<Box<dyn Any>>],
     ) -> Vec<String> {
-        let tid = TypeId::of::<CurrentState<S>>();
-        match index.get(&tid) {
-            Some(&idx) => {
-                self.index = idx;
-                vec![]
-            }
-            None => vec![std::any::type_name::<CurrentState<S>>().to_string()],
-        }
+        self.read.prepare::<CurrentState<S>>(index)
+    }
+    fn accesses(&self) -> &[(usize, AccessKind)] {
+        self.read.access.as_slice()
     }
     fn name(&self) -> &str {
         &self.cond_name
@@ -202,7 +217,7 @@ pub fn on_enter_state<S: Clone + PartialEq + std::fmt::Debug + 'static>(
     OnEnterStateCondition {
         target,
         cond_name,
-        index: usize::MAX,
+        read: PredicateRead::default(),
         was_active: false,
     }
 }
@@ -233,7 +248,7 @@ pub trait StageName: Sized {
 pub struct InStageCondition {
     stage: String,
     cond_name: String,
-    index: usize,
+    read: PredicateRead,
 }
 
 /// Disambiguation marker for the [`InStageCondition`] [`IntoCondition`] impl.
@@ -241,7 +256,7 @@ pub struct InStageMarker;
 
 impl Condition for InStageCondition {
     fn evaluate(&mut self, resources: &[RefCell<Box<dyn Any>>]) -> bool {
-        let borrow = resources[self.index].borrow();
+        let borrow = resources[self.read.index()].borrow();
         let sm = borrow
             .downcast_ref::<SchedulerManager>()
             .expect("in_stage: SchedulerManager resource type mismatch");
@@ -252,14 +267,10 @@ impl Condition for InStageCondition {
         index: &HashMap<TypeId, usize>,
         _resources: &[RefCell<Box<dyn Any>>],
     ) -> Vec<String> {
-        let tid = TypeId::of::<SchedulerManager>();
-        match index.get(&tid) {
-            Some(&idx) => {
-                self.index = idx;
-                vec![]
-            }
-            None => vec![std::any::type_name::<SchedulerManager>().to_string()],
-        }
+        self.read.prepare::<SchedulerManager>(index)
+    }
+    fn accesses(&self) -> &[(usize, AccessKind)] {
+        self.read.access.as_slice()
     }
     fn name(&self) -> &str {
         &self.cond_name
@@ -279,7 +290,7 @@ pub fn in_stage(name: &str) -> InStageCondition {
     InStageCondition {
         stage: name.to_string(),
         cond_name,
-        index: usize::MAX,
+        read: PredicateRead::default(),
     }
 }
 
@@ -287,7 +298,7 @@ pub fn in_stage(name: &str) -> InStageCondition {
 pub struct OnEnterStageCondition {
     stage: String,
     cond_name: String,
-    index: usize,
+    read: PredicateRead,
     was_active: bool,
 }
 
@@ -296,7 +307,7 @@ pub struct OnEnterStageMarker;
 
 impl Condition for OnEnterStageCondition {
     fn evaluate(&mut self, resources: &[RefCell<Box<dyn Any>>]) -> bool {
-        let borrow = resources[self.index].borrow();
+        let borrow = resources[self.read.index()].borrow();
         let sm = borrow
             .downcast_ref::<SchedulerManager>()
             .expect("on_enter_stage: SchedulerManager resource type mismatch");
@@ -310,14 +321,10 @@ impl Condition for OnEnterStageCondition {
         index: &HashMap<TypeId, usize>,
         _resources: &[RefCell<Box<dyn Any>>],
     ) -> Vec<String> {
-        let tid = TypeId::of::<SchedulerManager>();
-        match index.get(&tid) {
-            Some(&idx) => {
-                self.index = idx;
-                vec![]
-            }
-            None => vec![std::any::type_name::<SchedulerManager>().to_string()],
-        }
+        self.read.prepare::<SchedulerManager>(index)
+    }
+    fn accesses(&self) -> &[(usize, AccessKind)] {
+        self.read.access.as_slice()
     }
     fn name(&self) -> &str {
         &self.cond_name
@@ -337,14 +344,14 @@ pub fn on_enter_stage(name: &str) -> OnEnterStageCondition {
     OnEnterStageCondition {
         stage: name.to_string(),
         cond_name,
-        index: usize::MAX,
+        read: PredicateRead::default(),
         was_active: false,
     }
 }
 
 /// Run condition returned by [`first_stage_only`].
 pub struct FirstStageOnlyCondition {
-    index: usize,
+    read: PredicateRead,
 }
 
 /// Disambiguation marker for the [`FirstStageOnlyCondition`] [`IntoCondition`] impl.
@@ -352,7 +359,7 @@ pub struct FirstStageOnlyMarker;
 
 impl Condition for FirstStageOnlyCondition {
     fn evaluate(&mut self, resources: &[RefCell<Box<dyn Any>>]) -> bool {
-        let borrow = resources[self.index].borrow();
+        let borrow = resources[self.read.index()].borrow();
         let sm = borrow
             .downcast_ref::<SchedulerManager>()
             .expect("first_stage_only: SchedulerManager resource type mismatch");
@@ -363,14 +370,10 @@ impl Condition for FirstStageOnlyCondition {
         index: &HashMap<TypeId, usize>,
         _resources: &[RefCell<Box<dyn Any>>],
     ) -> Vec<String> {
-        let tid = TypeId::of::<SchedulerManager>();
-        match index.get(&tid) {
-            Some(&idx) => {
-                self.index = idx;
-                vec![]
-            }
-            None => vec![std::any::type_name::<SchedulerManager>().to_string()],
-        }
+        self.read.prepare::<SchedulerManager>(index)
+    }
+    fn accesses(&self) -> &[(usize, AccessKind)] {
+        self.read.access.as_slice()
     }
     fn name(&self) -> &str {
         "first_stage_only()"
@@ -386,7 +389,9 @@ impl IntoCondition<FirstStageOnlyMarker> for FirstStageOnlyCondition {
 
 /// Run condition returning `true` only during stage index `0`.
 pub fn first_stage_only() -> FirstStageOnlyCondition {
-    FirstStageOnlyCondition { index: usize::MAX }
+    FirstStageOnlyCondition {
+        read: PredicateRead::default(),
+    }
 }
 
 /// Synchronizes [`CurrentState<S>`] with [`SchedulerManager::index`] and requests stage advancement on state changes.

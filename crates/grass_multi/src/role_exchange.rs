@@ -131,11 +131,10 @@ impl RoleExchange for MpiRoleExchange {
             request.wait();
             frame
         });
-        let peer_shards = decode_shards(&peer_frame, self.peer_size)?;
         for destination in 1..size {
             self.role.process_at_rank(destination).send(&peer_frame);
         }
-        Ok(peer_shards)
+        decode_shards(&peer_frame, self.peer_size)
     }
 
     fn agree_failure(&self, local_failed: bool) -> bool {
@@ -287,6 +286,23 @@ mod tests {
     fn variable_shards_round_trip_in_rank_order() {
         let shards = vec![vec![], vec![1], vec![2, 3, 4], vec![5; 1024]];
         assert_eq!(decode_shards(&encode_shards(&shards), 4).unwrap(), shards);
+    }
+
+    #[test]
+    fn incomplete_or_trailing_shard_bytes_fail_closed() {
+        let mut frame = encode_shards(&[vec![1], vec![], vec![2, 3]]);
+        for end in 0..frame.len() {
+            assert_eq!(
+                decode_shards(&frame[..end], 3),
+                Err(RoleExchangeError::MalformedFrame),
+                "prefix length {end}"
+            );
+        }
+        frame.push(0);
+        assert_eq!(
+            decode_shards(&frame, 3),
+            Err(RoleExchangeError::MalformedFrame)
+        );
     }
 
     #[test]

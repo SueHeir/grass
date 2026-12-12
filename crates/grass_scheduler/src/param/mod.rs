@@ -1155,10 +1155,14 @@ macro_rules! chain_namespaces {
 }
 
 pub(crate) fn topo_sort_group(group: &mut Vec<(StoredSystemEntry, StoredPhase)>) {
-    let n = group.len();
-    if n <= 1 {
+    if group
+        .iter()
+        .all(|(entry, _)| entry.befores.is_empty() && entry.afters.is_empty())
+    {
         return;
     }
+
+    let n = group.len();
 
     let mut label_to_idx: HashMap<String, usize> = HashMap::new();
     for (i, (entry, _)) in group.iter().enumerate() {

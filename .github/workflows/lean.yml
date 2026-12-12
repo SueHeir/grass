@@ -3,9 +3,23 @@ name: Lean 4 Proofs
 on:
   push:
     branches: [main]
-    paths: ["proof/**", "crates/grass_scheduler/**", "crates/grass_derive/**", "Cargo.toml", ".github/workflows/lean.yml"]
+    paths:
+      - "proof/**"
+      - "crates/grass_scheduler/**"
+      - "crates/grass_derive/**"
+      - "crates/grass_multi/**"
+      - "crates/grass_mpi/**"
+      - "Cargo.toml"
+      - ".github/workflows/lean.yml"
   pull_request:
-    paths: ["proof/**", "crates/grass_scheduler/**", "crates/grass_derive/**", "Cargo.toml", ".github/workflows/lean.yml"]
+    paths:
+      - "proof/**"
+      - "crates/grass_scheduler/**"
+      - "crates/grass_derive/**"
+      - "crates/grass_multi/**"
+      - "crates/grass_mpi/**"
+      - "Cargo.toml"
+      - ".github/workflows/lean.yml"
 
 jobs:
   lean:
@@ -43,4 +57,12 @@ jobs:
           EOF
       - uses: dtolnay/rust-toolchain@stable
       - name: Compare scheduler execution with Lean
-        run: cargo test -p grass_scheduler --test schedule -- --include-ignored
+        run: cargo test -p grass_scheduler --test schedule --test topo --test predicate_coherence -- --include-ignored
+      - name: Install OpenMPI
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libopenmpi-dev openmpi-bin
+      - name: Compare MPI bridge failures with Lean
+        env:
+          OMPI_MCA_rmaps_base_oversubscribe: "1"
+        run: cargo test -p grass_multi --features mpi --test bridge_failure -- --include-ignored

@@ -1,6 +1,9 @@
 import GrassProof.TopoSort
+import GrassProof.TopoLabels
 import GrassProof.Schedule
 import GrassProof.Dispatch
 import GrassProof.Coherence
+import GrassProof.PredicateCoherence
 import GrassProof.RoutedExchange
+import GrassProof.BridgeFailure
 import GrassProof.Placement
