@@ -91,7 +91,7 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
 }
 
 fn norm(a: &[f64]) -> f64 {
-    dot(a, a).sqrt()
+    a.iter().copied().fold(0.0, f64::hypot)
 }
 
 /// Solves `A x = rhs` for a symmetric positive definite `operator` via conjugate gradient.
@@ -151,7 +151,7 @@ where
         let rr_next = dot(&residual, &residual);
         state = ConvergenceState {
             iteration,
-            residual_norm: rr_next.sqrt(),
+            residual_norm: norm(&residual),
             initial_residual_norm,
         };
         if converged(&state) {
@@ -292,5 +292,80 @@ mod tests {
                 vector: 1
             }
         );
+    }
+}
+
+#[cfg(test)]
+mod fleet_regression {
+    use super::*;
+
+    struct Diagonal([f64; 2]);
+
+    impl LinearOperator for Diagonal {
+        fn dimension(&self) -> usize {
+            2
+        }
+
+        fn apply(&self, x: &[f64], y: &mut [f64]) {
+            y[0] = self.0[0] * x[0];
+            y[1] = self.0[1] * x[1];
+        }
+    }
+
+    #[test]
+    fn identity_residuals_across_scales() {
+        check_identity(0.0);
+        check_identity(1.0);
+        check_identity(1e-200);
+    }
+
+    #[test]
+    fn large_identity_residual() {
+        check_identity(1e200);
+    }
+
+    fn check_identity(scale: f64) {
+        let identity = Diagonal([1.0, 1.0]);
+        let rhs = [3.0 * scale, -4.0 * scale];
+        let expected = 5.0 * scale;
+        let mut observed = Vec::new();
+        // Stop CG before its unscaled recurrence at extreme magnitudes.
+        let cg = conjugate_gradient(&identity, &rhs, &mut [0.0; 2], 1, |s| {
+            observed.push((s.residual_norm, s.relative_residual()));
+            true
+        })
+        .unwrap();
+        let picard = picard_iteration(&identity, &rhs, &mut [0.0; 2], 0.5, 1, |s| {
+            observed.push((s.residual_norm, s.relative_residual()));
+            s.relative_residual() <= 0.5
+        })
+        .unwrap();
+        let relative = if scale == 0.0 { 0.0 } else { 1.0 };
+        assert_eq!(observed[0], observed[1]);
+        assert_eq!(
+            observed[0].1, relative,
+            "expected norm {expected:e}, got {observed:?}"
+        );
+        assert_eq!(cg.initial_residual_norm, picard.initial_residual_norm);
+        assert_eq!(cg.residual_norm, observed[0].0);
+        assert!(cg.converged && picard.converged);
+        assert_eq!(picard.residual_norm, observed.last().unwrap().0);
+        if scale == 0.0 {
+            assert_eq!(observed, [(0.0, 0.0); 2]);
+        } else {
+            assert!((cg.residual_norm / expected - 1.0).abs() <= f64::EPSILON);
+            assert_eq!(observed[2], (cg.residual_norm * 0.5, 0.5));
+        }
+    }
+
+    #[test]
+    fn cg_reports_tiny_remaining_component() {
+        let operator = Diagonal([1.0, 2.0]);
+        let report = conjugate_gradient(&operator, &[1.0, 1e-200], &mut [0.0; 2], 1, |s| {
+            s.residual_norm == 0.0
+        })
+        .unwrap();
+        assert_eq!(report.residual_norm, 1e-200);
+        assert!(!report.converged);
     }
 }
