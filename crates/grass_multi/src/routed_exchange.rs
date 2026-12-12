@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 const MAGIC: &[u8; 4] = b"GRRT";
 const VERSION: u8 = 1;
+const RECORD_HEADER_BYTES: usize = 4 + 8 + 8;
 
 // NBX barrier bounds live round spread across ranks to <= 1, so any modulus >= 2 prevents tag aliasing.
 const EPOCH_TAG_MODULUS: u64 = 1024;
@@ -295,7 +296,7 @@ fn encode_frame(epoch: CouplingEpoch, records: &[RoutedPayload]) -> Vec<u8> {
             + 8
             + records
                 .iter()
-                .map(|r| 4 + 8 + 8 + r.payload.len())
+                .map(|r| RECORD_HEADER_BYTES + r.payload.len())
                 .sum::<usize>(),
     );
     frame.extend_from_slice(MAGIC);
@@ -326,12 +327,18 @@ fn decode_frame(
             actual: actual_epoch,
         });
     }
-    let count = read_u64(frame, &mut cursor)? as usize;
-    let mut records = Vec::with_capacity(count);
+    let count = read_size(frame, &mut cursor)?;
+    if count > (frame.len() - cursor) / RECORD_HEADER_BYTES {
+        return Err(RoutedExchangeError::MalformedFrame);
+    }
+    let mut records = Vec::new();
+    records
+        .try_reserve_exact(count)
+        .map_err(|_| RoutedExchangeError::MalformedFrame)?;
     for _ in 0..count {
         let destination = read_i32(frame, &mut cursor)?;
         let entity_id = EntityId(read_u64(frame, &mut cursor)?);
-        let len = read_u64(frame, &mut cursor)? as usize;
+        let len = read_size(frame, &mut cursor)?;
         let end = cursor
             .checked_add(len)
             .ok_or(RoutedExchangeError::MalformedFrame)?;
@@ -346,6 +353,10 @@ fn decode_frame(
         return Err(RoutedExchangeError::MalformedFrame);
     }
     Ok(records)
+}
+
+fn read_size(frame: &[u8], cursor: &mut usize) -> Result<usize, RoutedExchangeError> {
+    usize::try_from(read_u64(frame, cursor)?).map_err(|_| RoutedExchangeError::MalformedFrame)
 }
 
 fn read_u64(frame: &[u8], cursor: &mut usize) -> Result<u64, RoutedExchangeError> {
@@ -609,5 +620,165 @@ mod tests {
             deliver_frames(sparse_frames, epoch, (0, 1)).unwrap(),
             deliver_frames(root_frames, epoch, (0, 1)).unwrap()
         );
+    }
+}
+
+#[cfg(test)]
+mod frame_tests {
+    use super::*;
+
+    const EPOCH: CouplingEpoch = CouplingEpoch(7);
+
+    fn fixture() -> Vec<u8> {
+        encode_frame(
+            EPOCH,
+            &[
+                RoutedPayload::new(0, EntityId(9), vec![]),
+                RoutedPayload::new(1, EntityId(88), vec![7]),
+                RoutedPayload::new(0, EntityId(9), vec![255, 0]),
+            ],
+        )
+    }
+
+    fn changed(mut bytes: Vec<u8>, offset: usize, value: u64) -> Vec<u8> {
+        bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+        bytes
+    }
+
+    fn malformed() -> Vec<Vec<u8>> {
+        let bytes = fixture();
+        let mut cases: Vec<_> = (0..bytes.len()).map(|n| bytes[..n].to_vec()).collect();
+        for offset in [0, 4] {
+            let mut bad = bytes.clone();
+            bad[offset] ^= 1;
+            cases.push(bad);
+        }
+        for value in [0, 2, 4, (1 << 32) + 3, u64::MAX] {
+            cases.push(changed(bytes.clone(), 13, value));
+        }
+        for value in [0, 3, (1 << 32) + 2, u64::MAX] {
+            cases.push(changed(bytes.clone(), 74, value));
+        }
+        cases.push([bytes, vec![0]].concat());
+        cases
+    }
+
+    #[test]
+    fn v1_fixture_and_repeated_entities_keep_source_and_record_order() {
+        let empty = encode_frame(EPOCH, &[]);
+        assert_eq!(&empty, b"GRRT\x01\x07\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0");
+        let last = encode_frame(EPOCH, &[RoutedPayload::new(0, EntityId(9), vec![4])]);
+        let got = deliver_frames(vec![fixture(), empty, last], EPOCH, (0, 3)).unwrap();
+        let rows: Vec<_> = got
+            .into_iter()
+            .map(|r| (r.source, r.entity_id.0, r.payload))
+            .collect();
+        assert_eq!(
+            rows,
+            [(0, 9, vec![]), (0, 9, vec![255, 0]), (2, 9, vec![4])]
+        );
+    }
+
+    #[test]
+    fn malformed_metadata_never_returns_a_valid_prefix() {
+        for bad in malformed() {
+            assert_eq!(
+                deliver_frames(vec![fixture(), bad], EPOCH, (0, 3)),
+                Err(RoutedExchangeError::MalformedFrame)
+            );
+        }
+    }
+
+    #[test]
+    fn epoch_before_count_and_whole_frame_before_destination() {
+        let stale = changed(fixture(), 5, 8);
+        assert_eq!(
+            decode_frame(&stale[..13], EPOCH),
+            Err(RoutedExchangeError::EpochMismatch {
+                expected: EPOCH,
+                actual: CouplingEpoch(8),
+            })
+        );
+        for dst in [-1, 3] {
+            let mut invalid = encode_frame(EPOCH, &[RoutedPayload::new(dst, EntityId(4), vec![])]);
+            assert_eq!(
+                deliver_frames(
+                    vec![fixture(), invalid.clone(), stale.clone()],
+                    EPOCH,
+                    (0, 3)
+                ),
+                Err(RoutedExchangeError::DestinationOutOfRange {
+                    destination: dst,
+                    peer_size: 3,
+                })
+            );
+            invalid.push(0);
+            assert_eq!(
+                deliver_frames(vec![invalid], EPOCH, (0, 3)),
+                Err(RoutedExchangeError::MalformedFrame)
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a built Lean project"]
+    fn frame_delivery_matches_lean() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        let mut cases = malformed();
+        cases.extend([
+            fixture(),
+            encode_frame(EPOCH, &[]),
+            changed(fixture(), 5, u64::MAX),
+            encode_frame(EPOCH, &[RoutedPayload::new(-1, EntityId(9), vec![])]),
+        ]);
+        let mut input = String::from(r#"
+import GrassProof.RoutedExchange
+open GrassProof.FrameDelivery GrassProof.RoutedExchange
+def render (frames : List Bytes) : String :=
+  match Framed.deliver USIZE 7 (fun i : Fin 3 => frames.getD i.val []) (0 : Fin 3) (List.finRange 3) with
+  | .error .malformed => "bad"
+  | .error (.epoch e) => s!"epoch {e}"
+  | .error (.destination d) => s!"dst {d}"
+  | .ok rs => rs.foldl (fun s r => s ++ s!"|{r.src.val}:{r.entityId}:{r.payload}") "ok"
+"#).replace("USIZE", &usize::MAX.to_string());
+        let mut expected = Vec::new();
+        for candidate in cases {
+            let frames = vec![fixture(), encode_frame(EPOCH, &[]), candidate];
+            input.push_str(&format!("#eval IO.println (render {frames:?})\n"));
+            expected.push(match deliver_frames(frames, EPOCH, (0, 3)) {
+                Ok(rows) => rows.into_iter().fold(String::from("ok"), |s, r| {
+                    format!("{s}|{}:{}:{:?}", r.source, r.entity_id.0, r.payload)
+                }),
+                Err(RoutedExchangeError::MalformedFrame) => "bad".into(),
+                Err(RoutedExchangeError::EpochMismatch { actual, .. }) => {
+                    format!("epoch {}", actual.0)
+                }
+                Err(RoutedExchangeError::DestinationOutOfRange { destination, .. }) => {
+                    format!("dst {}", destination as u32)
+                }
+                Err(other) => panic!("{other:?}"),
+            });
+        }
+        let mut child = Command::new("lake")
+            .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../proof"))
+            .args(["env", "lean", "--stdin"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
+        let result = child.wait_with_output().unwrap();
+        writer.join().unwrap().unwrap();
+        let stdout = String::from_utf8(result.stdout).unwrap();
+        assert!(
+            result.status.success(),
+            "{stdout}{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(stdout.lines().collect::<Vec<_>>(), expected);
     }
 }

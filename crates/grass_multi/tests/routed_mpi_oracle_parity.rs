@@ -5,7 +5,9 @@
 #![cfg(feature = "mpi")]
 
 use grass_mpi::{CommBackend, MpiCommBackend};
-use grass_multi::{CoupledPairRunner, CouplingEpoch, EntityId, RoleLaunch, RoutedPayload};
+use grass_multi::{
+    CoupledPairRunner, CouplingEpoch, EntityId, RoleLaunch, RoutedExchangeError, RoutedPayload,
+};
 use std::process::Command;
 
 const CHILD_ENV: &str = "GRASS_ROUTED_MPI_ORACLE_PARITY_CHILD";
@@ -138,6 +140,27 @@ fn run_campaign(launch: RoleLaunch) {
             "epoch {epoch}: routed payload count is not conserved"
         );
     }
+    let sender = role == "left" && rank == 0;
+    let receiver = role == "right" && rank == 0;
+    let sent = if sender {
+        vec![RoutedPayload::new(0, EntityId(17), vec![])]
+    } else {
+        vec![]
+    };
+    let epoch = CouplingEpoch(if sender { 97 } else { 98 });
+    let error = exchange.exchange(epoch, &sent).unwrap_err();
+    if receiver {
+        assert_eq!(
+            error,
+            RoutedExchangeError::EpochMismatch {
+                expected: epoch,
+                actual: CouplingEpoch(97),
+            }
+        );
+    } else {
+        assert_eq!(error, RoutedExchangeError::PeerAborted);
+    }
+
     // Every rank participates in the final empty round, including owners that
     // had sparse traffic in prior epochs.
     assert!(exchange
@@ -160,7 +183,7 @@ fn direct_sparse_mpi_is_byte_identical_to_root_bridge_oracle() {
     }
     let executable = std::env::current_exe().expect("locate test binary");
     let status = Command::new("mpirun")
-        .args(["--oversubscribe", "-np", "7"])
+        .args(["--timeout", "30", "--oversubscribe", "-np", "7"])
         .arg(executable)
         .args([
             "--exact",

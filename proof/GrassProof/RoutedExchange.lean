@@ -1,3 +1,5 @@
+import GrassProof.FrameDelivery
+
 /-!
 # Formal Verification of `MpiSparseRoutedExchange` (NBX + Lockstep Failure Agreement)
 
@@ -1774,5 +1776,107 @@ theorem nbx_with_lockstep_failure_agreement {P : Nat} {Payload : Type} (hP : P �
         cases hq
     simp [lockstepResolve, hAllNone r, hAgreeFalse,
           nbx_oracle_equivalence hT hReach hDone r]
+
+/-! ## Framed delivery at a completed receive boundary
+
+As in the sparse oracle, P indexes both roles here. Source slots include
+empty placeholders. The byte parser checks a complete frame before routing;
+errors discard the entire staged result, including earlier sources.
+-/
+namespace Framed
+open GrassProof.FrameDelivery
+
+variable {P : Nat}
+
+def wire (r : RoutedRecord P Bytes) : Record := ⟨r.dst.val, r.entityId, r.payload⟩
+
+def route (src dst : Rank P) (rs : List Record) : List (ReceivedRecord P Bytes) :=
+  rs.filterMap fun r =>
+    if r.dst == dst.val then some ⟨src, r.id, r.payload⟩ else none
+
+def deliver (m e : Nat) (frames : Rank P → Bytes) (dst : Rank P) :
+    List (Rank P) → Except Failure (List (ReceivedRecord P Bytes))
+  | [] => .ok []
+  | src :: tail =>
+    match checked m e P (frames src) with
+    | .error err => .error err
+    | .ok rs =>
+      match deliver m e frames dst tail with
+      | .error err => .error err
+      | .ok more => .ok (route src dst rs ++ more)
+
+theorem ordered {m e : Nat} {frames : Rank P → Bytes}
+    {slots : Rank P → List (RoutedRecord P Bytes)} (dst : Rank P)
+    (h : ∀ src, Valid m e (frames src) ((slots src).map wire)) :
+    deliver m e frames dst (List.finRange P) = .ok (sparseDeliver slots dst) := by
+  unfold sparseDeliver
+  induction List.finRange P with
+  | nil => rfl
+  | cons src tail ih =>
+    have hd := decode_iff.mpr (h src)
+    have hf : ((slots src).map wire).find? (fun r => r.dst ≥ P) = none := by
+      rw [List.find?_eq_none]
+      simp [wire]
+    simp [deliver, checked, hd, hf, ih, route, List.filterMap_map, wire, Function.comp_def, Fin.val_inj]
+
+theorem terminal_oracle {m e tag : Nat} {frames : Rank P → Bytes}
+    {outgoing : Rank P → List (RoutedRecord P Bytes)}
+    {Step : NbxState P Bytes → NbxState P Bytes → Prop}
+    (ht : MpiTransportHypotheses P Bytes outgoing tag Step)
+    {s : NbxState P Bytes} (hr : Reachable Step (initNbxState outgoing tag) s)
+    (done : allDone s) (dst : Rank P)
+    (h : ∀ src, Valid m e (frames src) ((s.receivedSlots dst src).map wire)) :
+    deliver m e frames dst (List.finRange P) = .ok (rootBridgeOracle outgoing dst) := by
+  rw [ordered dst h, nbx_oracle_equivalence ht hr done dst]
+
+def Accepts (m e size : Nat) (bs : Bytes) : Prop :=
+  ∃ rs, Valid m e bs rs ∧ ∀ r ∈ rs, r.dst < size
+
+theorem no_partial {m e : Nat} {frames : Rank P → Bytes} (dst src : Rank P)
+    (bad : ¬Accepts m e P (frames src)) :
+    isErr (deliver m e frames dst (List.finRange P)) = true := by
+  have mem := List.mem_finRange src
+  generalize List.finRange P = sources at mem ⊢
+  induction sources with
+  | nil => contradiction
+  | cons q qs ih =>
+    simp only [deliver]
+    cases hc : checked m e P (frames q) with
+    | error _ => rfl
+    | ok rs =>
+      have ne : src ≠ q := by
+        rintro rfl
+        apply bad
+        unfold checked at hc
+        split at hc
+        · contradiction
+        next rows hd =>
+          split at hc
+          · contradiction
+          next hf =>
+            exact ⟨rows, decode_iff.mp hd, by simpa using List.find?_eq_none.mp hf⟩
+      have ht := ih ((List.mem_cons.mp mem).resolve_left ne)
+      cases hd : deliver m e frames dst qs <;> simp [hd, isErr] at ht ⊢
+
+theorem impossible_count {m e : Nat} {frames : Rank P → Bytes} (dst src : Rank P)
+    (bad : field (frames src) 13 8 > m ∨
+      field (frames src) 13 8 > ((frames src).length - 21) / 20) :
+    isErr (deliver m e frames dst (List.finRange P)) = true := by
+  apply no_partial dst src
+  rintro ⟨_, valid, _⟩
+  have := valid_bounds valid
+  omega
+
+/-- Only the failure bit crosses this boundary; the local diagnostic stays local. -/
+theorem abort_all {m e : Nat} {frames : Rank P → Bytes} (dst src : Rank P)
+    (bad : ¬Accepts m e P (frames src))
+    {N : Nat} {α : Type} {agree : (Rank N → Bool) → Bool}
+    (ha : AllReduceMaxSpec N agree) (outcomes : Rank N → Except ExchangeError α)
+    (q : Rank N)
+    (link : isErr (outcomes q) = isErr (deliver m e frames dst (List.finRange P))) :
+    ∀ r, isErr (lockstepResolve agree outcomes r) = true :=
+  lockstep_failure_agreement ha outcomes ⟨q, link.trans (no_partial dst src bad)⟩
+
+end Framed
 
 end GrassProof.RoutedExchange
