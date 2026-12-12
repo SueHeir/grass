@@ -4,7 +4,7 @@ namespace GrassProof.Dispatch
 open Schedule
 
 /-!
-# Update dispatch (grass_scheduler/src/manager/mod.rs)
+# Update dispatch (grass_scheduler/src/manager/dispatch.rs)
 
 The registry is the **current** update vector. A dispatch is a call to
 `run_update_entry`, not a guarantee that a conditional system's body runs.
@@ -16,7 +16,7 @@ each selected group if only whole groups moved).
 
 Assume successful validation/preparation, including the prohibition on mixing
 whole-type and variant selectors for one type. Type tokens model TypeId by
-equality and Nat embeds u32 indices. This is a model, not Rust extraction.
+equality and Nat embeds u32 indices. RustDispatch refines this specification for a restricted loop.
 -/
 
 variable {α β σ : Type}

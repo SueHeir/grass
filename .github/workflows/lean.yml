@@ -42,6 +42,7 @@ jobs:
         working-directory: proof
         run: |
           lake build
+          lake env lean GrassProof/DispatchSource.lean
           lake env lean --stdin <<'EOF'
           import GrassProof
           import Lean

@@ -1,13 +1,13 @@
 # GRASS formal proofs (Lean 4)
 
-Lean checks mathematical models, not code extracted from Rust. The correspondence tests compare executable Lean predictions with Rust observations on finite input sets.
+Lean checks mathematical models. For phase dispatch, it also checks that a restricted model renders to the exact Rust source text. The correspondence tests compare executable Lean predictions with Rust observations on finite input sets.
 
 ## Verify
 
 From the repository root, with Lean, Rust and Open MPI installed:
 
 ```sh
-(cd proof && lake build)
+(cd proof && lake build && lake env lean GrassProof/DispatchSource.lean)
 cargo test -p grass_scheduler --test schedule --test topo --test predicate_coherence --test exported_seams --test stateful_schedule -- --include-ignored
 cargo test -p grass_multi --features mpi --test bridge_failure --test routed_lean -- --include-ignored
 cargo test -p grass-examples --features mpi --example oscillator_spmd lean::placement_matches_lean -- --include-ignored --exact
@@ -19,7 +19,11 @@ cargo test -p grass-examples --features mpi --example oscillator_spmd lean::plac
 
 [Dispatch](GrassProof/Dispatch.lean) instantiates [Schedule](GrassProof/Schedule.lean)'s phase transition. For a successfully prepared, fixed update vector, each visit dispatches exactly the slots of the specified type and optional variant, in vector order. Matching slots occur once per matching visit; omitted slots never occur. The model distinguishes dispatch from running a conditional body. It covers registration, replacement while idle, rejection while suspended, and replay across seams without external state changes. It does not derive the vector order from Rust's organization pass.
 
-[DispatchCases.lean](DispatchCases.lean) enumerates all 95 legal sequences of length one through three over three variants, their whole type and another whole type. Mixing a whole type with its own variants is invalid. The fixture has two systems in one variant and one late registration. [The Rust test](../crates/grass_scheduler/tests/schedule.rs) runs each sequence fresh and after replacing a completed schedule, both uninterrupted and yielding after every phase. It compares the ordered log at each yield and completion, plus the completed step count. The test requires Lean, so ordinary Cargo runs skip it.
+[RustDispatch](GrassProof/RustDispatch.lean) interprets and renders the same restricted loop program. For any sequence of phase visits, `visits_correct` proves that all index reads succeed and the resulting state agrees with `Dispatch.expand`; `trace_correct` gives the exact ordered call indices. This assumes a fixed registry projection (slot order, type IDs and variant indices), faithful `TypeId` equality and total `run_update_entry` calls.
+
+[DispatchSource](GrassProof/DispatchSource.lean)'s `source_eq` checks the entire [Rust module](../crates/grass_scheduler/src/manager/dispatch.rs) against the rendered text, including whitespace. The explicit `lake env lean` step rereads the file even after a cached build. This checks text, not Rust semantics: we trust the interpreter and renderer (including the loop skeleton), the Rust compiler and the scheduler's wiring. In temporary local checks, doubling the Rust call broke `source_eq`; changing the Lean program to test only the type broke `prefix_correct`.
+
+**Rust differential test.** [DispatchCases.lean](DispatchCases.lean) enumerates all 95 legal sequences of length one through three over three variants, their whole type and another whole type. Mixing a whole type with its own variants is invalid. The fixture has two systems in one variant and one late registration. [The Rust test](../crates/grass_scheduler/tests/schedule.rs) runs each sequence fresh and after replacing a completed schedule, both uninterrupted and yielding after every phase. It compares the ordered log at each yield and completion, plus the completed step count. The test requires Lean, so ordinary Cargo runs skip it.
 
 Negative control: against scheduler commit `998270d`, scheduling only the first variant emitted five events instead of one. With the type-and-variant fix in `13864f6`, all 380 executions match. This is regression evidence, not a general refinement proof.
 
@@ -62,7 +66,7 @@ Before the fixes, the singleton ran instead of reporting a cycle, built-in predi
 |---|---|---|
 | [TopoSort](GrassProof/TopoSort.lean) | [topo_sort_group](../crates/grass_scheduler/src/param/mod.rs) | Kahn FIFO ordering and cycle detection start from an adjacency list. TopoLabels connects ordering constraints and the unconstrained shortcut to this graph. |
 | [Schedule](GrassProof/Schedule.lean) | [advance_node](../crates/grass_scheduler/src/manager/mod.rs) | Nested sequence, branch, loop and rollback resumption uses pure predicates. StatefulSchedule represents condition effects explicitly before reading each decision. |
-| [Dispatch](GrassProof/Dispatch.lean) | [set_schedule and run_phase](../crates/grass_scheduler/src/manager/mod.rs) | Type tokens and variant indices reflect Rust identity. Namespace metadata does not select systems. |
+| [Dispatch](GrassProof/Dispatch.lean) | [set_schedule](../crates/grass_scheduler/src/manager/mod.rs), [run_phase](../crates/grass_scheduler/src/manager/dispatch.rs) | Type tokens and variant indices reflect Rust identity. Namespace metadata does not select systems. |
 | [Coherence](GrassProof/Coherence.lean) | [CoherenceRegistry](../crates/grass_scheduler/src/coherence.rs) | Mirror safety covers declared accesses and modeled traces, not whether each predicate declares every read. |
 | [RoutedExchange](GrassProof/RoutedExchange.lean) | [exchange](../crates/grass_multi/src/routed_exchange.rs) | NBX termination bounds productive transitions, not empty polls. Tag safety and oracle delivery use transport hypotheses. Failure agreement assumes ranks reach the collective. |
 | [NbxPolling](GrassProof/NbxPolling.lean) | [exchange](../crates/grass_multi/src/routed_exchange.rs) | The model assumes MPI progress through fairness. It neither proves fairness for an MPI implementation nor bounds idle polls. |

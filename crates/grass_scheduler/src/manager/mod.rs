@@ -1,5 +1,7 @@
 //! Scheduler runtime, lifecycle manager, and state/stage run conditions.
 
+mod dispatch;
+
 use crate::{
     schedule, AccessKind, CoherenceRegistry, Condition, IntoCondition, IntoScheduledSystem,
     IntoSystem, Local, OnMax, ResMut, Schedule, ScheduleNode, ScheduleSet, StoredPhase,
@@ -845,16 +847,6 @@ impl Scheduler {
                         }
                     }
                 }
-            }
-        }
-    }
-
-    fn run_phase(&mut self, type_id: TypeId, variant: Option<u32>) {
-        for idx in 0..self.update_systems.len() {
-            let phase = &self.update_systems[idx].1;
-            if phase.schedule_type_id == type_id && variant.is_none_or(|index| phase.index == index)
-            {
-                self.run_update_entry(idx);
             }
         }
     }
