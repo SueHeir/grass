@@ -984,7 +984,7 @@ impl System for SystemGroup {
         let max = self.info.max_iterations.unwrap_or(1);
         let mut iterations = 0;
 
-        loop {
+        while iterations < max {
             for (idx, (entry, _)) in self.inner_systems.iter_mut().enumerate() {
                 let t0 = std::time::Instant::now();
                 entry.system.run_with_coherence(resources, coh_index);
@@ -993,7 +993,7 @@ impl System for SystemGroup {
             iterations += 1;
 
             if let Some(cond) = &mut self.loop_condition {
-                if !cond.evaluate_with_coherence(resources, coh_index) || iterations >= max {
+                if !cond.evaluate_with_coherence(resources, coh_index) {
                     break;
                 }
             } else {
@@ -1255,4 +1255,51 @@ fn format_cycle_diagnostic(
     }
 
     lines.join("\n")
+}
+
+#[cfg(test)]
+mod fleet_regression {
+    use super::*;
+
+    #[derive(Clone, Copy, Debug)]
+    struct Phase;
+
+    impl ScheduleSet for Phase {
+        fn to_index(&self) -> u32 {
+            0
+        }
+
+        fn name(&self) -> &'static str {
+            "step"
+        }
+    }
+
+    fn run_group(max: usize) -> (usize, usize, usize) {
+        let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+        let checks = std::rc::Rc::new(std::cell::Cell::new(0));
+        let body = calls.clone();
+        let condition = checks.clone();
+        let mut group = SystemGroup::new("bounded")
+            .add_system(move || body.set(body.get() + 1), Phase)
+            .loop_while(
+                move || {
+                    condition.set(condition.get() + 1);
+                    true
+                },
+                max,
+            );
+        assert!(group.prepare(&HashMap::new(), &[]).is_empty());
+        group.run(&[]);
+        (calls.get(), checks.get(), group.info.total_iterations)
+    }
+
+    #[test]
+    fn zero_cap_skips_body_and_condition() {
+        assert_eq!(run_group(0), (0, 0, 0));
+    }
+
+    #[test]
+    fn one_cap_runs_body_and_checks_condition_once() {
+        assert_eq!(run_group(1), (1, 1, 1));
+    }
 }
