@@ -686,9 +686,11 @@ impl Scheduler {
         state: &mut ExecutionState,
     ) -> NodeProgress {
         match node {
-            ScheduleNode::Phase { namespace, .. } => {
+            ScheduleNode::Phase {
+                type_id, variant, ..
+            } => {
                 if !matches!(state, ExecutionState::Complete) {
-                    self.run_namespace_filtered(*namespace);
+                    self.run_phase(*type_id, *variant);
                     *state = ExecutionState::Complete;
                 }
                 NodeProgress::Complete
@@ -841,9 +843,11 @@ impl Scheduler {
         }
     }
 
-    fn run_namespace_filtered(&mut self, ns: u32) {
+    fn run_phase(&mut self, type_id: TypeId, variant: Option<u32>) {
         for idx in 0..self.update_systems.len() {
-            if self.update_systems[idx].1.namespace == ns {
+            let phase = &self.update_systems[idx].1;
+            if phase.schedule_type_id == type_id && variant.is_none_or(|index| phase.index == index)
+            {
                 self.run_update_entry(idx);
             }
         }

@@ -1,7 +1,7 @@
 //! Integration tests for [`Schedule`].
 
 use grass_scheduler::prelude::*;
-use grass_scheduler::{restore_resource, OnMax, Schedule, Snapshot};
+use grass_scheduler::{restore_resource, OnMax, Schedule, ScheduleProgress, Snapshot};
 
 #[derive(Debug, Clone, Copy)]
 enum A {
@@ -584,15 +584,18 @@ fn push_third(mut log: ResMut<EventLog>) {
     log.0.push("third");
 }
 
-#[test]
-fn then_variant_dispatches_one_variant_only() {
+fn stage_scheduler() -> Scheduler {
     let mut s = Scheduler::default();
     s.add_resource(EventLog::default());
-
     s.add_update_system(push_first, Stage::First);
     s.add_update_system(push_second, Stage::Second);
     s.add_update_system(push_third, Stage::Third);
+    s
+}
 
+#[test]
+fn then_variant_dispatches_one_variant_only() {
+    let mut s = stage_scheduler();
     let sched = Schedule::builder()
         .then_variant(Stage::Third)
         .then_variant(Stage::First)
@@ -603,6 +606,88 @@ fn then_variant_dispatches_one_variant_only() {
     s.organize_systems();
     s.run();
     assert_eq!(drain_log(&s), vec!["third", "first", "second"]);
+}
+
+#[test]
+fn omitted_variants_do_not_run_in_the_first_phase() {
+    let mut s = stage_scheduler();
+    s.set_schedule(Schedule::builder().then_variant(Stage::Second).build());
+    s.organize_systems();
+    s.run();
+    assert_eq!(drain_log(&s), ["second"]);
+}
+
+#[test]
+fn omitted_phases_do_not_follow_reused_namespaces_after_replacement() {
+    let mut s = Scheduler::default();
+    s.add_resource(EventLog::default());
+    s.add_update_system(push_a, A::Run);
+    s.add_update_system(push_b, B::Run);
+    s.set_schedule(Schedule::builder().then::<A>().then::<B>().build());
+    s.organize_systems();
+    s.run();
+
+    s.set_schedule(Schedule::builder().then::<B>().build());
+    s.run();
+    assert_eq!(drain_log(&s), ["A", "B", "B"]);
+}
+
+#[test]
+fn omitted_phases_stay_out_of_each_loop_iteration() {
+    let mut s = Scheduler::default();
+    s.add_resource(EventLog::default());
+    s.add_resource(Counter::default());
+    s.add_update_system(push_a, A::Run);
+    s.add_update_system(body_tick, BodyPhase::Run);
+    s.set_schedule(
+        Schedule::builder()
+            .loop_until(converged_at_3, 10, OnMax::Panic, |body| {
+                body.then::<BodyPhase>()
+            })
+            .build(),
+    );
+    s.organize_systems();
+    s.run();
+    assert_eq!(drain_log(&s), ["body", "body", "body"]);
+}
+
+#[test]
+fn omitted_and_selected_variants_registered_after_installation() {
+    let mut s = Scheduler::default();
+    s.add_resource(EventLog::default());
+    s.add_update_system(push_third, Stage::Third);
+    s.set_schedule(
+        Schedule::builder()
+            .then_variant(Stage::Third)
+            .then_variant(Stage::Second)
+            .build(),
+    );
+    s.add_update_system(push_first, Stage::First);
+    s.add_update_system(push_second, Stage::Second);
+    s.organize_systems();
+    s.run();
+    assert_eq!(drain_log(&s), ["third", "second"]);
+}
+
+#[test]
+fn omitted_variants_stay_out_across_resume() {
+    let mut s = stage_scheduler();
+    s.set_schedule(
+        Schedule::builder()
+            .then_variant(Stage::Second)
+            .export_seam("after-second")
+            .then_variant(Stage::Third)
+            .build(),
+    );
+    s.organize_systems();
+    assert_eq!(
+        s.resume(),
+        ScheduleProgress::Yielded(ScheduleSeam::new("after-second"))
+    );
+    assert_eq!(drain_log(&s), ["second"]);
+    assert_eq!(s.resume(), ScheduleProgress::Complete);
+    assert_eq!(drain_log(&s), ["second", "third"]);
+    assert_eq!(s.timing_steps(), 1);
 }
 
 #[test]
