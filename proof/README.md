@@ -10,6 +10,7 @@ From the repository root, with Lean, Rust and Open MPI installed:
 (cd proof && lake build)
 cargo test -p grass_scheduler --test schedule --test topo --test predicate_coherence --test exported_seams --test stateful_schedule -- --include-ignored
 cargo test -p grass_multi --features mpi --test bridge_failure --test routed_lean -- --include-ignored
+cargo test -p grass-examples --features mpi --example oscillator_spmd lean::placement_matches_lean -- --include-ignored --exact
 ```
 
 [Lean CI](../.github/workflows/lean.yml) also checks the axiom dependencies of every imported `GrassProof` declaration. Only `propext`, `Classical.choice` and `Quot.sound` are allowed.
@@ -45,6 +46,15 @@ Before the fixes, the singleton ran instead of reporting a cycle, built-in predi
 [NbxPlacement](GrassProof/NbxPlacement.lean) packs both roles’ traffic into one round. With valid peer destinations and fair polling on a nonempty communicator, both roles eventually receive exactly the placement oracle’s records, in peer-source rank order and in send order within each source.
 
 [RoutedCases.lean](RoutedCases.lean) generates sends and expected receives for seven patterns (35 role/rank rows), including empty traffic, a 256 KiB payload and duplicate records. [The Rust test](../crates/grass_multi/tests/routed_lean.rs) matched the ordered source ranks, entity IDs and payload bytes on five Open MPI ranks (2 + 3) across 1,027 rounds. As a negative control, temporarily reversing the received order in the test produced the first mismatch on rank 0 of both roles in round 2. This was an injected error, not a prior defect.
+
+## Coupled oscillators
+
+[Oscillator](GrassProof/Oscillator.lean) proves that local and split trajectories agree at every step, including both ports, given the same projected initial state. Both ensembles integrate before exchanging positions. Repartitioning preserves the result because the modeled NBX transport delivers contiguous shards in rank order and preserves order within each shard. Both sides sum positions left to right. The proof does not assume floating-point associativity or cover arbitrary `MPI_SUM` reduction trees.
+
+[OscillatorCases.lean](OscillatorCases.lean) generates local traces. [The Rust test](../examples/oscillator_spmd/lean.rs) matched all 1,120 post-step `(position, velocity, peer position)` triples bit for bit over 40 steps per placement:
+
+- The existing [two-oscillator contract](../examples/oscillator_spmd/main.rs) ran locally and split across 1 + 1 ranks.
+- A test-only ensemble of 3 + 5 oscillators ran locally and split across 2 + 3 and 4 + 2 ranks, the latter with an empty shard. It uses the scheduler, [`oscillator_demo::integrate`](../crates/oscillator_demo/src/lib.rs) and [routed exchange](../crates/grass_multi/src/routed_exchange.rs), and checks the ordered reduction inputs. As a negative control, summing rank subtotals instead gave a different result on the first step of the 2 + 3 split.
 
 ## Model boundaries
 
