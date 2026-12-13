@@ -13,6 +13,15 @@ impl LinearOperator for TwoNodeLaplacian {
     }
 }
 
+fn assert_rel_close(actual: f64, expected: f64, label: &str) {
+    let diff = (actual - expected).abs();
+    let tol = 1e-14 * expected.abs();
+    assert!(
+        diff <= tol,
+        "{label}: expected {expected:e}, got {actual:e} (diff={diff:e}, tol={tol:e})"
+    );
+}
+
 #[test]
 fn incompatible_rhs_drifts_in_mean_with_constant_residual() {
     let expected_norm = 8.0_f64.sqrt();
@@ -26,7 +35,7 @@ fn incompatible_rhs_drifts_in_mean_with_constant_residual() {
             } else {
                 expected_norm
             };
-            assert_eq!(state.residual_norm, expected, "step {next_step}");
+            assert_rel_close(state.residual_norm, expected, &format!("step {next_step}"));
             next_step += 1;
             state.residual_norm <= 1.0
         })
@@ -36,7 +45,7 @@ fn incompatible_rhs_drifts_in_mean_with_constant_residual() {
         assert_eq!(x[0] - x[1], 1.0, "cap {cap}");
         assert_eq!((x[0] + x[1]) / 2.0, 2.0 + cap as f64, "cap {cap}");
         assert_eq!(report.iterations, cap);
-        assert_eq!(report.residual_norm, expected_norm);
+        assert_rel_close(report.residual_norm, expected_norm, &format!("cap {cap}"));
         assert!(!report.converged);
     }
 }

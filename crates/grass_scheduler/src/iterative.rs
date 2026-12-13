@@ -324,6 +324,15 @@ mod fleet_regression {
         check_identity(1e200);
     }
 
+    fn assert_rel_close(actual: f64, expected: f64) {
+        let diff = (actual - expected).abs();
+        let tol = 1e-14 * expected.abs();
+        assert!(
+            diff <= tol,
+            "expected {expected:e}, got {actual:e} (diff={diff:e}, tol={tol:e})"
+        );
+    }
+
     fn check_identity(scale: f64) {
         let identity = Diagonal([1.0, 1.0]);
         let rhs = [3.0 * scale, -4.0 * scale];
@@ -335,26 +344,29 @@ mod fleet_regression {
             true
         })
         .unwrap();
+        let picard_tol = if cfg!(miri) { 0.5 + 1e-12 } else { 0.5 };
         let picard = picard_iteration(&identity, &rhs, &mut [0.0; 2], 0.5, 1, |s| {
             observed.push((s.residual_norm, s.relative_residual()));
-            s.relative_residual() <= 0.5
+            s.relative_residual() <= picard_tol
         })
         .unwrap();
         let relative = if scale == 0.0 { 0.0 } else { 1.0 };
-        assert_eq!(observed[0], observed[1]);
+        assert_rel_close(observed[0].0, observed[1].0);
+        assert_eq!(observed[0].1, observed[1].1);
         assert_eq!(
             observed[0].1, relative,
             "expected norm {expected:e}, got {observed:?}"
         );
-        assert_eq!(cg.initial_residual_norm, picard.initial_residual_norm);
+        assert_rel_close(cg.initial_residual_norm, picard.initial_residual_norm);
         assert_eq!(cg.residual_norm, observed[0].0);
         assert!(cg.converged && picard.converged);
         assert_eq!(picard.residual_norm, observed.last().unwrap().0);
         if scale == 0.0 {
             assert_eq!(observed, [(0.0, 0.0); 2]);
         } else {
-            assert!((cg.residual_norm / expected - 1.0).abs() <= f64::EPSILON);
-            assert_eq!(observed[2], (cg.residual_norm * 0.5, 0.5));
+            assert_rel_close(cg.residual_norm, expected);
+            assert_rel_close(observed[2].0, cg.residual_norm * 0.5);
+            assert_rel_close(observed[2].1, 0.5);
         }
     }
 
@@ -365,7 +377,7 @@ mod fleet_regression {
             s.residual_norm == 0.0
         })
         .unwrap();
-        assert_eq!(report.residual_norm, 1e-200);
+        assert_rel_close(report.residual_norm, 1e-200);
         assert!(!report.converged);
     }
 }

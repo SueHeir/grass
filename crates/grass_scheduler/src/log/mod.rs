@@ -955,7 +955,10 @@ mod fleet_regression {
 
         let dot = scheduler.render_dot();
         assert!(dot.contains("update_0 -> update_1 "));
-        let loops: Vec<_> = dot.lines().filter(|l| l.contains("label=\"run loop\"")).collect();
+        let loops: Vec<_> = dot
+            .lines()
+            .filter(|l| l.contains("label=\"run loop\""))
+            .collect();
         assert_eq!(loops.len(), 1);
         assert!(loops[0].trim_start().starts_with("update_1 -> update_0 "));
     }

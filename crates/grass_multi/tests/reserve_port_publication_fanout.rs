@@ -50,6 +50,7 @@ fn run_once(parent: &mut App) {
     parent.start();
 }
 
+#[allow(clippy::ptr_arg)]
 fn sum(dst: &mut Destination, values: &Vec<f64>) {
     dst.calls += 1;
     dst.value = values.iter().sum();

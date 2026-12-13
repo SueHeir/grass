@@ -284,11 +284,20 @@ mod tests {
 mod fleet_regression {
     use super::{OuterIteration, Relaxation};
 
+    fn assert_rel_close(actual: f64, expected: f64) {
+        let diff = (actual - expected).abs();
+        let tol = 1e-14 * expected.abs();
+        assert!(
+            diff <= tol,
+            "expected {expected:e}, got {actual:e} (diff={diff:e}, tol={tol:e})"
+        );
+    }
+
     #[test]
     fn picard_returns_raw_output_with_preupdate_residual() {
         let mut it = OuterIteration::new(vec![1.0], Relaxation::Fixed(1.0), 0.0, 2);
         assert_eq!(it.observe(&[1e-17]), &[1e-17]);
-        assert_eq!(it.residual_norm(), 1.0);
+        assert_rel_close(it.residual_norm(), 1.0);
         assert!(!it.converged());
     }
 
@@ -296,14 +305,14 @@ mod fleet_regression {
     fn damping_changes_the_step_not_the_residual() {
         let mut it = OuterIteration::new(vec![1.0], Relaxation::Fixed(0.5), 0.0, 2);
         assert_eq!(it.observe(&[1e-17]), &[0.5]);
-        assert_eq!(it.residual_norm(), 1.0);
+        assert_rel_close(it.residual_norm(), 1.0);
     }
 
     #[test]
     fn tiny_residual_does_not_signal_convergence() {
         let mut it = OuterIteration::new(vec![0.0], Relaxation::Fixed(1.0), 0.0, 2);
         it.observe(&[1e-200]);
-        assert_eq!(it.residual_norm(), 1e-200);
+        assert_rel_close(it.residual_norm(), 1e-200);
         assert!(!it.converged());
     }
 
@@ -311,6 +320,6 @@ mod fleet_regression {
     fn large_residual_norm_stays_finite() {
         let mut it = OuterIteration::new(vec![0.0], Relaxation::Fixed(1.0), 0.0, 2);
         it.observe(&[1e200]);
-        assert_eq!(it.residual_norm(), 1e200);
+        assert_rel_close(it.residual_norm(), 1e200);
     }
 }

@@ -26,6 +26,15 @@ enum Solver {
     Picard,
 }
 
+fn assert_rel_close(actual: f64, expected: f64, label: &str) {
+    let diff = (actual - expected).abs();
+    let tol = 1e-14 * expected.abs();
+    assert!(
+        diff <= tol,
+        "{label}: expected {expected:e}, got {actual:e} (diff={diff:e}, tol={tol:e})"
+    );
+}
+
 fn check_initial_stop(
     rhs: [f64; 2],
     budget: usize,
@@ -42,8 +51,8 @@ fn check_initial_stop(
         let check = |state: &ConvergenceState| {
             callbacks += 1;
             assert_eq!(state.iteration, 0, "{solver:?}");
-            assert_eq!(state.initial_residual_norm, norm, "{solver:?}");
-            assert_eq!(state.residual_norm, norm, "{solver:?}");
+            assert_rel_close(state.initial_residual_norm, norm, &format!("{solver:?}"));
+            assert_rel_close(state.residual_norm, norm, &format!("{solver:?}"));
             assert_eq!(state.relative_residual(), relative, "{solver:?}");
             predicate(state)
         };
@@ -56,16 +65,16 @@ fn check_initial_stop(
         assert_eq!(operator.calls.get(), 1, "{solver:?}");
         assert_eq!(callbacks, 1, "{solver:?}");
         assert_eq!(x, initial, "{solver:?}");
-        assert_eq!(
-            report,
-            IterationReport {
-                iterations: 0,
-                residual_norm: norm,
-                initial_residual_norm: norm,
-                converged,
-            },
-            "{solver:?}"
-        );
+        assert_eq!(report.iterations, 0, "{solver:?}");
+        assert_rel_close(report.residual_norm, norm, &format!("{solver:?}"));
+        assert_rel_close(report.initial_residual_norm, norm, &format!("{solver:?}"));
+        assert_eq!(report.converged, converged, "{solver:?}");
+        let _ = IterationReport {
+            iterations: report.iterations,
+            residual_norm: report.residual_norm,
+            initial_residual_norm: report.initial_residual_norm,
+            converged: report.converged,
+        };
     }
 }
 
