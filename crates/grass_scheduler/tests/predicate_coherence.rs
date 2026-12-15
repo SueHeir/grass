@@ -4,7 +4,7 @@ use grass_scheduler::{
 };
 use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 const STATE: usize = 1;
@@ -161,44 +161,4 @@ fn predicates_download_before_testing_and_rearm_on_exit() {
             assert_eq!(untouched, (MirrorState::DeviceDirty, 0), "{name}");
         }
     }
-}
-
-#[test]
-#[ignore = "requires lake build in proof/; run by Lean CI"]
-fn predicate_coherence_matches_lean() {
-    let oracle = std::process::Command::new("lake")
-        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../proof"))
-        .args(["env", "lean", "--run", "PredicateCases.lean"])
-        .output()
-        .expect("run Lean predicate coherence model");
-    assert!(
-        oracle.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&oracle.stdout),
-        String::from_utf8_lossy(&oracle.stderr)
-    );
-    let cases = String::from_utf8(oracle.stdout).unwrap();
-    let mut seen = HashSet::new();
-    for line in cases.lines() {
-        let (case, expected) = line.split_once(':').unwrap();
-        let [name, initial, plan]: [&str; 3] = case
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .try_into()
-            .unwrap();
-        let initial = initial.parse::<bool>().unwrap();
-        assert_eq!(plan.len(), 4);
-        assert!(seen.insert((name, initial, plan)), "duplicate case {case}");
-        let actual = observations(name, initial, plan)
-            .into_iter()
-            .map(|step| {
-                let (state, s) = step.state;
-                let (manager, m) = step.manager;
-                format!("{},{state:?},{s},{manager:?},{m}", step.passed)
-            })
-            .collect::<Vec<_>>()
-            .join(";");
-        assert_eq!(actual, expected, "{case}");
-    }
-    assert_eq!(seen.len(), PREDICATES.len() * 2 * 3usize.pow(4));
 }

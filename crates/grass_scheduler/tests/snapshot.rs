@@ -166,8 +166,6 @@ mod checkpoint {
     use grass_scheduler::{Schedule, ScheduleBuilder, ScheduleProgress};
     use std::any::TypeId;
     use std::cell::Cell;
-    use std::io::Write;
-    use std::process::{Command, Stdio};
     use std::rc::Rc;
 
     #[derive(Clone, Copy, Debug)]
@@ -305,92 +303,5 @@ mod checkpoint {
             )
         });
         assert_eq!(stops, "no_restore:11:10:1;done:11:10:1");
-    }
-
-    const ORACLE: &str = r#"
-import GrassProof.StatefulSchedule
-open GrassProof GrassProof.Schedule GrassProof.StatefulSchedule
-open GrassProof.StatefulSchedule.Checkpoint
-
-def observe (p : Program Op Unit) (target : Nat) : IO Unit := do
-  let node : Node (Snapshot Nat) Op Unit := lower p
-  let mut state : Snapshot Nat × Bool := (⟨10, none⟩, false)
-  let mut cursor := ExecutionState.notStarted
-  let mut checks := 0
-  let mut stops := []
-  for _ in [0:maxYields node + 1] do
-    let result := advanceNode (semantics (effects target)) node cursor state
-    let (name, next, s, events) ← match result with
-      | .yielded id c t tr => pure (id, c, t, tr)
-      | .complete t tr => pure ("done", cursor, t, tr)
-      | _ => throw (IO.userError "unexpected outcome")
-    checks := checks + (events.filter (·.isRight)).length
-    let saved := (s.1.saved.map toString).getD "-"
-    stops := stops ++ [s!"{name}:{s.1.live}:{saved}:{checks}"]
-    if name == "done" then
-      IO.println (String.intercalate ";" stops)
-      return
-    cursor := next
-    state := s
-  throw (IO.userError "yield bound exceeded")
-
-#eval show IO Unit from do
-  let cases : List (List Op) := [[.restore], [.save, .step, .save],
-    [.save, .step, .save, .step, .restore], [.save, .step, .restore, .step, .restore],
-    [.save, .step, .clear, .restore]]
-  for ops in cases do
-    observe (ops.foldr (fun op rest => .seq (.phase op) rest) .skip) 0
-  for limit in [0:4] do
-    for target in [10:15] do
-      observe (plan limit) target
-      observe (.repeatUntil (.phase .step) () 0 (.seq (.seam "outer") (plan limit))) target
-"#;
-
-    #[test]
-    #[ignore = "requires a built Lean project"]
-    fn snapshots_match_lean_at_every_yield() {
-        use Op::*;
-        let mut lean = Command::new("lake")
-            .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../proof"))
-            .args(["env", "lean", "--stdin"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        lean.stdin
-            .take()
-            .unwrap()
-            .write_all(ORACLE.as_bytes())
-            .unwrap();
-        let output = lean.wait_with_output().unwrap();
-        let expected = String::from_utf8(output.stdout).unwrap();
-        assert!(
-            output.status.success(),
-            "{expected}{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let mut rows = expected.lines();
-        for ops in [
-            &[Restore][..],
-            &[Save, Step, Save],
-            &[Save, Step, Save, Step, Restore],
-            &[Save, Step, Restore, Step, Restore],
-            &[Save, Step, Clear, Restore],
-        ] {
-            assert_eq!(operations(ops), rows.next().unwrap(), "{ops:?}");
-        }
-        for limit in 0..4 {
-            for target in 10..15 {
-                for nested in [false, true] {
-                    assert_eq!(
-                        trial(limit, target, nested),
-                        rows.next().unwrap(),
-                        "limit={limit}, target={target}, nested={nested}"
-                    );
-                }
-            }
-        }
-        assert_eq!(rows.next(), None);
     }
 }

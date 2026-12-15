@@ -5,7 +5,6 @@
 [![crates.io](https://img.shields.io/crates/v/grass_app.svg)](https://crates.io/crates/grass_app)
 [![docs.rs](https://docs.rs/grass_app/badge.svg)](https://docs.rs/grass_app)
 [![CI](https://github.com/SueHeir/grass/actions/workflows/ci.yml/badge.svg)](https://github.com/SueHeir/grass/actions/workflows/ci.yml)
-[![Lean 4 Proofs](https://github.com/SueHeir/grass/actions/workflows/lean.yml/badge.svg)](https://github.com/SueHeir/grass/actions/workflows/lean.yml)
 [![Miri](https://github.com/SueHeir/grass/actions/workflows/miri.yml/badge.svg)](https://github.com/SueHeir/grass/actions/workflows/miri.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
@@ -145,18 +144,9 @@ See [`examples/oscillator_mpmd`](examples/oscillator_mpmd/README.md) and [`examp
 
 ---
 
-## Formally Verified Core
+## Verification
 
-Lean 4 checks properties of mathematical models of the GRASS runtime. The models cover arbitrary input sizes under their stated assumptions; the Rust implementation is tested separately. See the [proof index and verification commands](proof/README.md).
-
-- **Order and cycles ([`TopoSort.lean`](proof/GrassProof/TopoSort.lean)):** Kahn's algorithm detects cycles and gives a deterministic FIFO order for acyclic graphs. [TopoLabels](proof/GrassProof/TopoLabels.lean) connects phase-local ordering constraints to that graph, including singleton self-cycles.
-- **Seam resumption ([`Schedule.lean`](proof/GrassProof/Schedule.lean)):** Interrupted and uninterrupted evaluation agree for nested schedules with pure predicates.
-- **Phase dispatch ([`Dispatch.lean`](proof/GrassProof/Dispatch.lean)):** Each phase visit selects exactly the matching type and optional variant, in registry order. CI compares Lean predictions with Rust event logs, including at exported seams.
-- **Host–device coherence ([`Coherence.lean`](proof/GrassProof/Coherence.lean)):** Mediation protects declared host accesses and skips the bodies of disabled systems. [PredicateCoherence](proof/GrassProof/PredicateCoherence.lean) covers five built-in state and stage predicates. Other conditions must declare their reads accurately.
-- **MPI routing ([`RoutedExchange.lean`](proof/GrassProof/RoutedExchange.lean)):** The model covers NBX progress, tag reuse, delivery order and collective failure agreement. The progress bound counts productive steps, not unsuccessful MPI polls. [BridgeFailure](proof/GrassProof/BridgeFailure.lean) covers malformed frames in the root bridge.
-- **Placement ([`Placement.lean`](proof/GrassProof/Placement.lean)):** Local and split executions agree given compatible solver steps, reductions, predicates and transport. The model includes Lie–Trotter, Strang, multi-rate and Picard/Aitken coupling.
-
-[Lean CI](.github/workflows/lean.yml) checks the proofs for placeholders and nonstandard axioms. [Miri](.github/workflows/miri.yml) checks exercised non-MPI Rust paths for undefined behavior, and [Rust CI](.github/workflows/ci.yml) runs multi-rank OpenMPI tests. These checks do not prove arbitrary Rust callbacks, the MPI implementation or physical accuracy.
+[Miri](.github/workflows/miri.yml) checks exercised non-MPI Rust paths for undefined behavior, and [Rust CI](.github/workflows/ci.yml) runs formatting, Clippy, rustdoc, unit/integration tests, and multi-rank OpenMPI tests.
 
 ## Pick Your Starting Point
 
@@ -181,8 +171,8 @@ Lean 4 checks properties of mathematical models of the GRASS runtime. The models
 - **Looking for particles or meshes ready to go?**
   - Particle storage, neighbor lists, & MPI halos → **[SOIL](https://github.com/SueHeir/soil)** (and DEM physics in **[DIRT](https://github.com/SueHeir/dirt)**)
   - Mesh & grid substrate → **[FIELD](https://github.com/SueHeir/field)**
-- **Want to verify every example and proof yourself?**
-  - Browse [`examples/VALIDATION.md`](examples/VALIDATION.md) for runnable validation suites and comparison plots, and [`proof/README.md`](proof/README.md) for the Lean 4 proof suite.
+- **Want to verify every example yourself?**
+  - Browse [`examples/VALIDATION.md`](examples/VALIDATION.md) for runnable validation suites and comparison plots.
 
 ---
 

@@ -118,26 +118,3 @@ fn bridge_forwards_before_decode() {
         assert_eq!(observed, &format!("{role}|{failed}"));
     }
 }
-
-#[test]
-#[ignore = "requires lake build GrassProof.BridgeFailure in proof/; run by Lean CI"]
-fn bridge_matches_lean() {
-    let oracle = Command::new("lake")
-        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../proof"))
-        .args(["env", "lean", "--run", "BridgeCases.lean"])
-        .output()
-        .expect("run Lean root bridge model");
-    assert!(
-        oracle.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&oracle.stdout),
-        String::from_utf8_lossy(&oracle.stderr)
-    );
-    let expected = String::from_utf8(oracle.stdout).unwrap();
-    let actual: Vec<_> = cases()
-        .into_iter()
-        .zip(observations())
-        .map(|((frame, _, _), row)| format!("{frame:?} => {row}"))
-        .collect();
-    assert_eq!(actual, expected.lines().collect::<Vec<_>>());
-}
