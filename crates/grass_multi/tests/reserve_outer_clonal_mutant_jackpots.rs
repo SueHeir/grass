@@ -81,7 +81,7 @@ fn generation_four_matches_ordered_leaf_pair_covariance() {
     let variance: f64 = mass
         .iter()
         .enumerate()
-        .map(|(k, p)| (k as f64 - mean).powi(2) * p)
+        .map(|(k, p)| (k as f64 - mean) * (k as f64 - mean) * p)
         .sum();
     assert_eq!(variance, covariance_sum);
     assert_ne!(variance, 15.0 / 16.0);
