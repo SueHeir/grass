@@ -58,12 +58,10 @@ fn each_generation_has_exact_support_mass_and_moments() {
             second_moment += p * (w * w) as f64;
         }
         assert_eq!(counts.iter().sum::<f64>(), 1.0);
-        let m = 1.5_f64.powi(t as i32);
+        let previous = (1..t).fold(1.0, |power, _| 1.5 * power);
+        let m = 1.5 * previous;
         assert_eq!(mean, m);
-        assert_eq!(
-            second_moment - mean * mean,
-            0.5 * 1.5_f64.powi(t as i32 - 1) * (m - 1.0)
-        );
+        assert_eq!(second_moment - mean * mean, 0.5 * previous * (m - 1.0));
     }
 }
 

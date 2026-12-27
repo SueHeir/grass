@@ -59,7 +59,7 @@ fn half_relaxed_cube_walk_matches_walsh_spectrum() {
         for k in 0_usize..16 {
             let weight = f64::from(k.count_ones());
             let lambda = 1.0 - weight / 4.0;
-            let amplitude = lambda.powi(t) / 16.0;
+            let amplitude = (0..t).fold(1.0 / 16.0, |power, _| power * lambda);
             for (i, value) in expected.iter_mut().enumerate() {
                 let sign = if (i & k).count_ones() % 2 == 0 {
                     1.0
