@@ -7,21 +7,29 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # To update: set a newer date whose nightly ships miri and merge once this job passes with it.
+  RUSTUP_TOOLCHAIN: nightly-2026-12-27
 
 jobs:
   miri:
     name: Miri (non-MPI crates)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
           components: miri, rust-src
 
       - uses: Swatinem/rust-cache@v2
         with:
           key: miri
 
-      - name: cargo +nightly miri test (non-MPI crates)
-        run: cargo +nightly miri test -p grass_scheduler -p grass_app -p grass_io -p grass_multi
+      - name: self-test of the target selection
+        run: python3 .github/scripts/test_miri_select.py
+
+      # Test files that only use the numerical items listed in the script are skipped.
+      - name: cargo miri test (non-MPI targets that may reach unsafe code)
+        run: python3 .github/scripts/miri_select.py
