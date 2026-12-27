@@ -15,7 +15,7 @@ impl LinearOperator for ScaledDifference {
 
     fn apply(&self, x: &[f64], y: &mut [f64]) {
         y.copy_from_slice(x);
-        for (s, row) in x.chunks_exact(WEIGHTS).enumerate() {
+        for (s, row) in x.as_chunks::<WEIGHTS>().0.iter().enumerate() {
             for b in 0..=1 {
                 let mut next = (s << 1) | b;
                 if next >= SYNDROMES {
@@ -52,7 +52,7 @@ fn cosets(bits: usize, scale: f64, relaxation: f64) -> Vec<[u64; WEIGHTS]> {
 
     let mut marginals = [0_u64; WEIGHTS];
     let mut rows = Vec::with_capacity(SYNDROMES);
-    for (s, row) in counts.chunks_exact(WEIGHTS).enumerate() {
+    for (s, row) in counts.as_chunks::<WEIGHTS>().0.iter().enumerate() {
         rows.push(std::array::from_fn(|w| {
             let value = row[w];
             assert!(

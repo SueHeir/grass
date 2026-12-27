@@ -74,7 +74,7 @@ fn planar_seam_interpolates_every_node() {
     let b = [2.0, -1.0];
     let x = solve(Network(&[ring]), b);
     let rb = [2.0, 1.0];
-    for (j, node) in x.chunks_exact(2).enumerate() {
+    for (j, node) in x.as_chunks::<2>().0.iter().enumerate() {
         let j = j as f64;
         for k in 0..2 {
             check(node[k], ((7.0 - j) * b[k] + j * rb[k]) / (2.0 - 2.0 * c));
@@ -86,8 +86,10 @@ fn squared_edges(root: &[f64], private: &[f64], endpoint: [f64; 3]) -> f64 {
     let mut prev = root;
     let mut total = 0.0;
     for node in private
-        .chunks_exact(3)
-        .chain(std::iter::once(endpoint.as_slice()))
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .chain(std::iter::once(&endpoint))
     {
         for (a, b) in prev.iter().zip(node) {
             total += (a - b) * (a - b);

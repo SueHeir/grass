@@ -137,8 +137,9 @@ fn odd_columns_match_fixed_points_of_eight_letter_involutions() {
         let fixed = (1..=8).filter(|&i| p[i - 1] == i).count();
         run(p, Relaxation::Fixed(0.5), |prefix, lanes, _| {
             if prefix.len() == 8 {
+                let (rows, _) = lanes.as_chunks::<8>();
                 let odd = (0..8)
-                    .filter(|&c| lanes.chunks_exact(8).filter(|row| row[c] != 0.0).count() % 2 == 1)
+                    .filter(|&c| rows.iter().filter(|row| row[c] != 0.0).count() % 2 == 1)
                     .count();
                 assert_eq!(odd, fixed, "involution {p:?}");
                 histogram[odd / 2] += 1;

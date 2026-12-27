@@ -9,7 +9,7 @@ impl<const N: usize> LinearOperator for IdentityMinusTransfer<N> {
     }
 
     fn apply(&self, x: &[f64], y: &mut [f64]) {
-        for (row, out) in x.chunks_exact(N).zip(y.chunks_exact_mut(N)) {
+        for (row, out) in x.as_chunks::<N>().0.iter().zip(y.as_chunks_mut::<N>().0) {
             for j in 0..N {
                 let product = (0..N).map(|k| row[k] * self.0[k][j]).sum::<f64>();
                 out[j] = row[j] - product;

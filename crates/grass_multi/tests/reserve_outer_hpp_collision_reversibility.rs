@@ -13,7 +13,7 @@ fn pack(slots: &[f64]) -> usize {
 
 fn collide(slots: &mut [f64]) -> usize {
     let mut count = 0;
-    for site in slots.chunks_exact_mut(4) {
+    for site in slots.as_chunks_mut::<4>().0 {
         if matches!(pack(site), 5 | 10) {
             site.rotate_left(1);
             count += 1;
@@ -24,7 +24,7 @@ fn collide(slots: &mut [f64]) -> usize {
 
 fn stream(slots: &[f64], width: usize, height: usize, backward: bool) -> Vec<f64> {
     let mut next = vec![0.0; slots.len()];
-    for (i, site) in slots.chunks_exact(4).enumerate() {
+    for (i, site) in slots.as_chunks::<4>().0.iter().enumerate() {
         let (x, y) = (i % width, i / width);
         let destinations = [
             y * width + (x + 1) % width,

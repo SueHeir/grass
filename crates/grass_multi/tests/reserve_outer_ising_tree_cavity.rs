@@ -21,7 +21,7 @@ fn start() -> OuterIteration {
 
 fn field(h: &[f64; 8], messages: &[f64], site: usize, exclude: Option<usize>) -> f64 {
     let mut total = h[site];
-    for (&(a, b, _), pair) in EDGES.iter().zip(messages.chunks_exact(2)) {
+    for (&(a, b, _), pair) in EDGES.iter().zip(messages.as_chunks::<2>().0) {
         if site == b && exclude != Some(a) {
             total += pair[0];
         } else if site == a && exclude != Some(b) {

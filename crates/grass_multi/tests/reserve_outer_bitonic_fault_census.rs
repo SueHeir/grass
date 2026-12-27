@@ -22,7 +22,8 @@ fn layer(input: &[f64], step: usize, omit: Option<usize>) -> Vec<f64> {
             continue;
         }
         let partner = i ^ j;
-        for (src, dst) in input.chunks_exact(8).zip(next.chunks_exact_mut(8)) {
+        let (words, _) = input.as_chunks::<8>();
+        for (src, dst) in words.iter().zip(next.as_chunks_mut::<8>().0) {
             let swap = if i & k == 0 {
                 src[i] > src[partner]
             } else {
@@ -38,7 +39,7 @@ fn layer(input: &[f64], step: usize, omit: Option<usize>) -> Vec<f64> {
 
 fn check_step(outer: &OuterIteration, step: usize, expected: &[f64], norm: f64) {
     assert_eq!(outer.input(), expected);
-    for (word, block) in outer.input().chunks_exact(8).enumerate() {
+    for (word, block) in outer.input().as_chunks::<8>().0.iter().enumerate() {
         assert!(block.iter().all(|&x| matches!(x, 0.0 | 1.0)));
         let weight = block.iter().filter(|&&x| x > 0.0).count();
         assert_eq!(
@@ -66,11 +67,11 @@ fn full_step_sorts_all_words_with_enumerated_swap_norms() {
         assert_eq!(outer.observe(&next), next);
         check_step(&outer, step, &next, (2.0 * f64::from(swaps)).sqrt());
     }
-    for (word, block) in outer.input().chunks_exact(8).enumerate() {
+    for (word, block) in outer.input().as_chunks::<8>().0.iter().enumerate() {
         let zeros = 8 - word.count_ones() as usize;
         let mut sorted = [0.0; 8];
         sorted[zeros..].fill(1.0);
-        assert_eq!(block, sorted, "word {word}");
+        assert_eq!(*block, sorted, "word {word}");
     }
 }
 
@@ -91,7 +92,9 @@ fn half_step_single_comparator_fault_census() {
         }
         let unsorted = outer
             .input()
-            .chunks_exact(8)
+            .as_chunks::<8>()
+            .0
+            .iter()
             .filter(|block| block.windows(2).any(|pair| pair[0] > pair[1]))
             .count();
         assert_eq!(unsorted, expected, "omission {omit}");

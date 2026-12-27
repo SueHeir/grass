@@ -7,7 +7,7 @@ type Tree = [usize; 3];
 fn encode(rotors: &[usize], chip: usize) -> Vec<f64> {
     let mut state = vec![0.0; 4 + 3 * rotors.len()];
     state[chip] = 1.0;
-    for (lanes, &slot) in state[4..].chunks_exact_mut(3).zip(rotors) {
+    for (lanes, &slot) in state[4..].as_chunks_mut::<3>().0.iter_mut().zip(rotors) {
         lanes[slot] = 1.0;
     }
     state
@@ -29,7 +29,12 @@ fn tick(it: &mut OuterIteration) -> (usize, usize) {
     assert!(!it.done());
     let input = it.input();
     let from = active(&input[..4]);
-    let mut rotors: Vec<_> = input[4..].chunks_exact(3).map(active).collect();
+    let mut rotors: Vec<_> = input[4..]
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|lanes| active(lanes))
+        .collect();
     rotors[from] = (rotors[from] + 1) % 3;
     let to = NEIGHBORS[from][rotors[from]];
     let next = encode(&rotors, to);

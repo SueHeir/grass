@@ -13,8 +13,8 @@ impl LinearOperator for IdentityMinusTalbot {
 
     fn apply(&self, x: &[f64], y: &mut [f64]) {
         y.copy_from_slice(x);
-        for (j, out) in y.chunks_exact_mut(2).enumerate() {
-            for (l, sample) in x.chunks_exact(2).enumerate() {
+        for (j, out) in y.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            for (l, sample) in x.as_chunks::<2>().0.iter().enumerate() {
                 let offset = j as i32 - l as i32;
                 let (mut re, mut im) = (0.0, 0.0);
                 for k in 0..12 {

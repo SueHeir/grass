@@ -15,7 +15,7 @@ impl LinearOperator for IdentityMinusWalk {
 
     fn apply(&self, x: &[f64], y: &mut [f64]) {
         y.copy_from_slice(x);
-        for (i, pair) in x.chunks_exact(2).enumerate() {
+        for (i, pair) in x.as_chunks::<2>().0.iter().enumerate() {
             let (left, right) = (self.coin)(i, pair[0], pair[1]);
             if i > 0 {
                 y[2 * (i - 1)] -= left;
