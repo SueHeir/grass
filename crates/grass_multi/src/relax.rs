@@ -1,7 +1,4 @@
-//! Picard and Aitken Δ² outer-iteration relaxation and convergence control.
-
-use crate::multi::Multi;
-use grass_scheduler::prelude::{ResMut, SchedulerManager, SchedulerState};
+//! Picard and Aitken Δ² outer-iteration relaxation and convergence state.
 
 /// Under-relaxation scheme for outer fixed-point iterations.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -137,25 +134,6 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
 
 fn l2(v: &[f64]) -> f64 {
     v.iter().copied().fold(0.0, f64::hypot)
-}
-
-/// Returns a system that advances [`OuterIteration`] using `read_output`/`write_input` and ends the scheduler when done.
-pub fn converge_outer_iter<R, W>(
-    read_output: R,
-    write_input: W,
-) -> impl FnMut(Multi, ResMut<OuterIteration>, ResMut<SchedulerManager>)
-where
-    R: Fn(&Multi) -> Vec<f64> + 'static,
-    W: Fn(&Multi, &[f64]) + 'static,
-{
-    move |world: Multi, mut it: ResMut<OuterIteration>, mut sm: ResMut<SchedulerManager>| {
-        let x_tilde = read_output(&world);
-        let next = it.observe(&x_tilde).to_vec();
-        write_input(&world, &next);
-        if it.done() {
-            sm.state = SchedulerState::End;
-        }
-    }
 }
 
 #[cfg(test)]
