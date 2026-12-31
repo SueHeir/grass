@@ -3,7 +3,9 @@
 use std::any::TypeId;
 use std::fmt;
 
-use grass_app::{App, ConfigDescription, Plugin, ScheduleSetupSet, StageNames};
+use grass_app::{
+    App, AppError, ConfigDescription, Plugin, PrepareCheck, ScheduleSetupSet, StageNames,
+};
 use grass_derive::ConfigDescription as DeriveConfigDescription;
 use grass_scheduler::{
     first_stage_only, prelude::*, AfterStageSetup, Res, ResMut, Scheduler, SchedulerManager,
@@ -356,6 +358,7 @@ impl Plugin for RunPlugin {
         });
         app.add_resource(RunState::new());
         app.add_resource(AfterStageSetup(leave_stage_without_steps));
+        app.add_resource(PrepareCheck(refuse_stages_without_start));
 
         if app.get_resource_ref::<SimClock>().is_none() {
             app.add_plugins(SimClockPlugin);
@@ -465,6 +468,26 @@ pub fn run_read_input(
     }
     run_state.cycle_count.push(0);
     run_state.cycle_remaining.push(stage.steps);
+}
+
+/// Refuses stages that only `App::start` handles; `App::run` neither sets up a later stage nor skips one.
+fn refuse_stages_without_start(app: &App) -> Result<(), AppError> {
+    let Some(config) = app.get_resource_ref::<RunConfig>() else {
+        return Ok(());
+    };
+    let reason = match config.stages.as_slice() {
+        [stage] if stage.skip => "skips its only stage".to_string(),
+        [stage] if stage.steps == 0 => "has a stage of 0 steps".to_string(),
+        [_] => return Ok(()),
+        stages => format!("has {} [[run]] stages", stages.len()),
+    };
+    Err(AppError::SetupSystem {
+        system_name: "RunPlugin".to_string(),
+        message: format!(
+            "App::prepare runs a single stage, but the configuration {reason}. Configure one stage \
+             with at least one step, or use App::start"
+        ),
+    })
 }
 
 /// Leaves a stage that has no steps before its first update.
@@ -788,6 +811,87 @@ mod tests {
         );
         app.start();
         assert_eq!(app.get_resource_ref::<Entered>().unwrap().0, [0, 2]);
+    }
+
+    #[test]
+    fn prepare_refuses_stages_that_run_would_ignore() {
+        for (stages, reason) in [
+            (
+                "[[run]]\nsteps = 2\n[[run]]\nsteps = 3",
+                "has 2 [[run]] stages",
+            ),
+            (
+                "[[run]]\nskip = true\n[[run]]\nsteps = 3",
+                "has 2 [[run]] stages",
+            ),
+            ("[[run]]\nskip = true\nsteps = 3", "skips its only stage"),
+            ("[[run]]\nsteps = 0", "has a stage of 0 steps"),
+            ("[run]\nsteps = 0", "has a stage of 0 steps"),
+        ] {
+            for fallible in [false, true] {
+                let cleaned = std::rc::Rc::new(std::cell::Cell::new(0));
+                let mut app = staged_app(stages);
+                if fallible {
+                    app.add_fallible_setup_system(
+                        "input",
+                        |_: &mut App| panic!("setup ran"),
+                        ScheduleSetupSet::PreSetup,
+                    );
+                }
+                let count = cleaned.clone();
+                app.add_cleanup(move || count.set(count.get() + 1));
+                let error = app.try_prepare().err().expect(stages).to_string();
+                assert!(error.contains(reason), "{error}");
+                assert!(
+                    error.contains("one stage with at least one step, or use App::start"),
+                    "{error}"
+                );
+                assert_eq!(
+                    *app.get_resource_ref::<Counts>().unwrap(),
+                    Counts::default()
+                );
+                assert_eq!(cleaned.get(), 1);
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "has 2 [[run]] stages")]
+    fn prepare_panics_with_the_reason() {
+        staged_app("[[run]]\nsteps = 2\n[[run]]\nsteps = 3").prepare();
+    }
+
+    /// Callers with their own step count rely on `run` past the configured steps.
+    #[test]
+    fn prepared_apps_run_one_stage_and_past_its_steps() {
+        let configured = ["[[run]]\nsteps = 3", "[run]\nsteps = 3"].map(staged_app);
+        let unconfigured = staged_app("");
+        let mut without_config = App::new();
+        without_config.add_resource(Counts::default());
+        without_config.add_plugins(RunPlugin);
+        without_config.add_update_system(
+            |mut counts: ResMut<Counts>| counts.updates += 1,
+            Physics::Step,
+        );
+        let mut without_stages = App::new();
+        without_stages.add_resource(Counts::default());
+        without_stages.add_update_system(
+            |mut counts: ResMut<Counts>| counts.updates += 1,
+            Physics::Step,
+        );
+        let apps = configured
+            .into_iter()
+            .zip([3, 3])
+            .chain([(unconfigured, 1000), (without_config, 1000)])
+            .chain([(without_stages, usize::MAX)]);
+        for (mut app, steps) in apps {
+            app.prepare();
+            for updates in 1..=5 {
+                app.run();
+                assert_eq!(app.get_resource_ref::<Counts>().unwrap().updates, updates);
+                assert_eq!(app.is_done(), updates >= steps);
+            }
+        }
     }
 
     #[test]

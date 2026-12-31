@@ -355,7 +355,7 @@ impl App {
         Ok(self)
     }
 
-    /// Runs one iteration of the update loop.
+    /// Runs one iteration of the update loop, also past the steps of the configured run stage.
     pub fn run(&mut self) -> &mut Self {
         self.sub_apps.main.run();
         self
@@ -453,9 +453,13 @@ impl App {
         self
     }
 
-    /// Fallible form of [`prepare`](Self::prepare); validates capabilities, runs setup, and drains cleanup on error.
+    /// Fallible form of [`prepare`](Self::prepare); validates capabilities and the [`PrepareCheck`], runs setup, and drains cleanup on error.
     pub fn try_prepare(&mut self) -> Result<&mut Self, AppError> {
-        if let Err(error) = self.validate_capability_contracts_result() {
+        let checked = self.validate_capability_contracts_result().and_then(|()| {
+            let check = self.get_resource_ref::<PrepareCheck>().map(|check| check.0);
+            check.map_or(Ok(()), |check| check(self))
+        });
+        if let Err(error) = checked {
             self.run_cleanup();
             return Err(error);
         }
@@ -628,6 +632,9 @@ pub enum AppError {
         missing: Vec<MissingCapability>,
     },
 }
+
+/// Check that [`App::prepare`] makes before any setup system runs; [`App::start`] does not make it.
+pub struct PrepareCheck(pub fn(&App) -> Result<(), AppError>);
 
 impl AppError {
     /// Creates an application error from plugin or setup preflight detail.
