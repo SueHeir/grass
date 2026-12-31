@@ -533,7 +533,10 @@ impl App {
             if self.sub_apps.main.needs_setup() {
                 self.sub_apps.main.organize_systems();
                 self.try_setup()?;
-                self.sub_apps.main.set_running();
+                // A setup system can have ended the run.
+                if self.sub_apps.main.needs_setup() {
+                    self.sub_apps.main.set_running();
+                }
                 self.sub_apps.main.scheduler.after_stage_setup();
             } else {
                 self.sub_apps.main.run();

@@ -759,6 +759,7 @@ mod tests {
         Fill,
         Settle,
         Flow,
+        Drain,
     }
 
     impl StageName for Stage {
@@ -766,32 +767,93 @@ mod tests {
             Self::stage_names()[self.clone() as usize]
         }
         fn stage_names() -> &'static [&'static str] {
-            &["fill", "settle", "flow"]
+            &["fill", "settle", "flow", "drain"]
         }
         fn num_stages() -> usize {
-            3
+            4
         }
         fn from_index(index: usize) -> Option<Self> {
-            [Self::Fill, Self::Settle, Self::Flow].get(index).cloned()
+            [Self::Fill, Self::Settle, Self::Flow, Self::Drain]
+                .get(index)
+                .cloned()
         }
+    }
+
+    /// A setup system that ends the run ends it in both loops, also in a stage without steps.
+    #[test]
+    fn a_setup_system_can_end_the_run() {
+        for start in LOOPS {
+            for (steps, cycles) in [([2, 3, 4], vec![2, 0]), ([2, 0, 4], vec![2, 0])] {
+                let stages = steps.map(|n| format!("[[run]]\nsteps = {n}\n"));
+                let mut app = staged_app(&stages.concat());
+                app.add_setup_system(
+                    |mut manager: ResMut<SchedulerManager>| {
+                        if manager.index == 1 {
+                            manager.state = SchedulerState::End;
+                        }
+                    },
+                    ScheduleSetupSet::PostSetup,
+                );
+                start(&mut app);
+                let run = app.get_resource_ref::<RunState>().unwrap();
+                assert_eq!(run.cycle_count, cycles);
+            }
+        }
+    }
+
+    fn typed_app(steps: [u32; 4], advance_first: bool) -> App {
+        let stages = Stage::stage_names().iter().zip(steps);
+        let stages = stages.map(|(name, n)| format!("[[run]]\nname = \"{name}\"\nsteps = {n}\n"));
+        let mut app = staged_app(&stages.collect::<String>());
+        if advance_first {
+            app.add_plugins(StageAdvancePlugin::<Stage>::new(Physics::Step));
+        }
+        app.add_plugins(StatesPlugin::new(Stage::Fill, Physics::Step));
+        if !advance_first {
+            app.add_plugins(StageAdvancePlugin::<Stage>::new(Physics::Step));
+        }
+        app
+    }
+
+    fn check_typed_run(mut app: App, cycles: [u32; 4]) {
+        app.start();
+        let run = app.get_resource_ref::<RunState>().unwrap();
+        assert_eq!(run.cycle_count, cycles);
+        let state = app.get_resource_ref::<CurrentState<Stage>>().unwrap();
+        assert_eq!(state.0, Stage::Drain);
     }
 
     /// The typed state follows the stage index over a skipped stage without ending the next one.
     #[test]
     fn typed_stages_follow_skipped_ones() {
-        for (steps, cycles) in [([0, 3, 2], vec![0, 3, 2]), ([2, 0, 3], vec![2, 0, 3])] {
-            let mut app = staged_app(&format!(
-                "[[run]]\nname = \"fill\"\nsteps = {}\n[[run]]\nname = \"settle\"\nsteps = {}\n\
-                 [[run]]\nname = \"flow\"\nsteps = {}",
-                steps[0], steps[1], steps[2]
-            ));
-            app.add_plugins(StatesPlugin::new(Stage::Fill, Physics::Step));
-            app.add_plugins(StageAdvancePlugin::<Stage>::new(Physics::Step));
-            app.start();
-            let run = app.get_resource_ref::<RunState>().unwrap();
-            assert_eq!(run.cycle_count, cycles);
-            let state = app.get_resource_ref::<CurrentState<Stage>>().unwrap();
-            assert_eq!(state.0, Stage::Flow);
+        for steps in [[0, 3, 2, 1], [2, 0, 3, 1], [0, 0, 3, 2], [2, 0, 0, 3]] {
+            for advance_first in [false, true] {
+                check_typed_run(typed_app(steps, advance_first), steps);
+            }
+        }
+    }
+
+    /// A transition queued in the setup of a stage without steps does not end the next one.
+    #[test]
+    fn a_transition_queued_in_an_empty_stage_does_not_end_the_next() {
+        for (steps, empty, target) in [
+            ([2, 0, 2, 2], 1, Stage::Flow),
+            ([2, 0, 2, 2], 1, Stage::Drain),
+            ([0, 2, 2, 2], 0, Stage::Settle),
+            ([2, 0, 0, 2], 1, Stage::Drain),
+        ] {
+            for advance_first in [false, true] {
+                let (mut app, target) = (typed_app(steps, advance_first), target.clone());
+                app.add_setup_system(
+                    move |manager: Res<SchedulerManager>, mut next: ResMut<NextState<Stage>>| {
+                        if manager.index == empty {
+                            next.set(target.clone());
+                        }
+                    },
+                    ScheduleSetupSet::Setup,
+                );
+                check_typed_run(app, steps);
+            }
         }
     }
 
