@@ -2,10 +2,10 @@
 
 use grass_app::{App, ConfigDescription, Plugin};
 use grass_derive::ConfigDescription as DeriveConfigDescription;
-use grass_scheduler::{Res, ResMut};
+use grass_scheduler::{Res, ResMut, SchedulerManager};
 use serde::{Deserialize, Serialize};
 
-use crate::{Config, DescribedConfig};
+use crate::{Config, DescribedConfig, RunConfig};
 
 /// Simulation step counter and accumulated time.
 #[derive(Debug, Default, Clone, Copy)]
@@ -53,9 +53,18 @@ impl Plugin for SimClockPlugin {
     }
 }
 
-/// Increments [`SimClock::step`] by one.
-pub fn advance_step(mut clock: ResMut<SimClock>) {
+/// Increments [`SimClock::step`] and adds the active run stage's configured timestep to [`SimClock::time`].
+///
+/// An app that chooses its own timestep must set the time itself.
+pub fn advance_step(
+    mut clock: ResMut<SimClock>,
+    run: Option<Res<RunConfig>>,
+    manager: Res<SchedulerManager>,
+) {
     clock.step += 1;
+    if let Some(run) = run {
+        clock.time += run.current_stage(manager.index).dt;
+    }
 }
 
 /// Condition that returns `true` when `clock.step % n == 0` (always `false` when `n == 0`).
@@ -67,6 +76,42 @@ pub fn every_n_steps(n: u64) -> impl Fn(Res<SimClock>) -> bool + Send + Sync + '
 mod tests {
     use super::*;
     use grass_app::App;
+
+    #[test]
+    fn time_advances_by_run_dt() {
+        let mut app = App::new();
+        app.add_resource(Config::from_str("[run]\nsteps = 10\ndt = 0.5"));
+        app.add_plugins(crate::RunPlugin);
+        app.start();
+        let clock = app.get_resource_ref::<SimClock>().unwrap();
+        assert_eq!(clock.step, 10);
+        assert_eq!(clock.time, 5.0);
+    }
+
+    #[test]
+    fn time_accumulates_from_start_only_for_stages_with_dt() {
+        let mut app = App::new();
+        app.add_resource(Config::from_str(
+            r#"
+            [clock]
+            start_step = 100
+            start_time = 12.5
+            [[run]]
+            steps = 2
+            dt = 0.25
+            [[run]]
+            steps = 1
+            [[run]]
+            steps = 3
+            dt = 0.5
+            "#,
+        ));
+        app.add_plugins(crate::RunPlugin);
+        app.start();
+        let clock = app.get_resource_ref::<SimClock>().unwrap();
+        assert_eq!(clock.step, 106);
+        assert_eq!(clock.time, 14.5);
+    }
 
     #[test]
     fn plugin_installs_clock_with_defaults() {
