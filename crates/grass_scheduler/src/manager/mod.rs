@@ -301,7 +301,8 @@ pub struct OnEnterStageCondition {
     stage: String,
     cond_name: String,
     read: PredicateRead,
-    was_active: bool,
+    /// Stage index of the last update, if the stage was active in it.
+    active_index: Option<usize>,
 }
 
 /// Disambiguation marker for the [`OnEnterStageCondition`] [`IntoCondition`] impl.
@@ -314,9 +315,10 @@ impl Condition for OnEnterStageCondition {
             .downcast_ref::<SchedulerManager>()
             .expect("on_enter_stage: SchedulerManager resource type mismatch");
         let is_active = sm.stage_name.as_deref() == Some(self.stage.as_str());
-        let just_entered = is_active && !self.was_active;
-        self.was_active = is_active;
-        just_entered
+        // A stage without steps in between has no update that would show it.
+        let stayed = self.active_index.is_some_and(|last| sm.index <= last + 1);
+        self.active_index = is_active.then_some(sm.index);
+        is_active && !stayed
     }
     fn prepare(
         &mut self,
@@ -347,7 +349,7 @@ pub fn on_enter_stage(name: &str) -> OnEnterStageCondition {
         stage: name.to_string(),
         cond_name,
         read: PredicateRead::default(),
-        was_active: false,
+        active_index: None,
     }
 }
 
@@ -406,7 +408,8 @@ pub fn check_stage_advance<S: StageName + Clone + PartialEq + 'static>(
 ) {
     let idx = sm.index;
     if prev_index.as_ref() != Some(&idx) {
-        if prev_index.is_some() {
+        // The first update can be in a later stage if the first ones have no steps.
+        if prev_index.is_some() || idx > 0 {
             if let Some(target) = S::from_index(idx) {
                 if current.0 != target {
                     current.0 = target.clone();
@@ -944,14 +947,14 @@ impl Scheduler {
                 }
                 self.setup();
 
-                let sm_idx = self.resource_index[&TypeId::of::<SchedulerManager>()];
-                let mut binding = self.resources[sm_idx].borrow_mut();
-                let sm = binding
-                    .downcast_mut::<SchedulerManager>()
+                let mut sm = self
+                    .get_resource_mut::<SchedulerManager>()
                     .expect("SchedulerManager resource missing or wrong type");
                 if matches!(sm.state, SchedulerState::Setup) {
                     sm.state = SchedulerState::Run;
                 }
+                drop(sm);
+                self.after_stage_setup();
             }
 
             if matches!(schedule_state, SchedulerState::Run) {
@@ -1070,6 +1073,16 @@ impl Scheduler {
             .retain(|(entry, _)| entry.label.as_deref() != Some(label));
     }
 
+    /// Calls the [`AfterStageSetup`] hook, if one is registered.
+    pub fn after_stage_setup(&self) {
+        let hook = self
+            .get_resource_ref::<AfterStageSetup>()
+            .map(|hook| hook.0);
+        if let Some(hook) = hook {
+            hook(self);
+        }
+    }
+
     /// Registers a default [`SchedulerManager`] resource (called automatically by [`start`](Self::start)).
     pub fn add_scheduler_manager(&mut self) {
         self.add_resource(SchedulerManager::new());
@@ -1147,6 +1160,11 @@ pub enum SchedulerState {
     /// Exiting the main loop and printing timing results.
     End,
 }
+
+/// Hook that `start` calls after the setup of each stage; it may leave a stage that needs no update.
+///
+/// Callers that drive `run` or `resume` themselves do not call it.
+pub struct AfterStageSetup(pub fn(&Scheduler));
 
 /// Resource tracking the scheduler lifecycle state and active run stage.
 pub struct SchedulerManager {

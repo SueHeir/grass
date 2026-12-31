@@ -525,15 +525,14 @@ impl App {
             return Ok(());
         }
         self.sub_apps.main.add_scheduler_manager();
-        self.sub_apps.main.organize_systems();
-        self.try_setup()?;
-        self.sub_apps.main.set_running();
         while !self.sub_apps.main.is_done() {
-            self.sub_apps.main.run();
             if self.sub_apps.main.needs_setup() {
                 self.sub_apps.main.organize_systems();
                 self.try_setup()?;
                 self.sub_apps.main.set_running();
+                self.sub_apps.main.scheduler.after_stage_setup();
+            } else {
+                self.sub_apps.main.run();
             }
         }
         self.run_cleanup();

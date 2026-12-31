@@ -6,8 +6,8 @@ use std::fmt;
 use grass_app::{App, ConfigDescription, Plugin, ScheduleSetupSet, StageNames};
 use grass_derive::ConfigDescription as DeriveConfigDescription;
 use grass_scheduler::{
-    first_stage_only, prelude::*, Res, ResMut, SchedulerManager, SchedulerState, SystemKey,
-    SystemLabel,
+    first_stage_only, prelude::*, AfterStageSetup, Res, ResMut, Scheduler, SchedulerManager,
+    SchedulerState, SystemKey, SystemLabel,
 };
 use serde::{Deserialize, Serialize};
 
@@ -50,13 +50,13 @@ pub struct StageConfig {
     /// Optional stage name matched against [`StageNames`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// Number of timesteps to run in this stage.
+    /// Number of timesteps to run in this stage; `0` runs its setup only.
     #[serde(default = "default_steps")]
     pub steps: u32,
     /// Per-stage timestep size (`0.0` leaves the integrator default unchanged).
     #[serde(default)]
     pub dt: f64,
-    /// Skip this stage immediately on entry.
+    /// Run the setup of this stage but none of its steps.
     #[serde(default)]
     pub skip: bool,
     /// Hint requesting a final dump or checkpoint at stage end.
@@ -355,6 +355,7 @@ impl Plugin for RunPlugin {
             table: toml::Table::new(),
         });
         app.add_resource(RunState::new());
+        app.add_resource(AfterStageSetup(leave_stage_without_steps));
 
         if app.get_resource_ref::<SimClock>().is_none() {
             app.add_plugins(SimClockPlugin);
@@ -466,6 +467,32 @@ pub fn run_read_input(
     run_state.cycle_remaining.push(stage.steps);
 }
 
+/// Leaves a stage that has no steps before its first update.
+fn leave_stage_without_steps(scheduler: &Scheduler) {
+    let (Some(state), Some(config), Some(mut manager)) = (
+        scheduler.get_resource_ref::<RunState>(),
+        scheduler.get_resource_ref::<RunConfig>(),
+        scheduler.get_resource_mut::<SchedulerManager>(),
+    ) else {
+        return;
+    };
+    let empty = state.cycle_remaining.get(manager.index) == Some(&0);
+    if empty && matches!(manager.state, SchedulerState::Run) {
+        next_stage(&mut manager, &config);
+    }
+}
+
+/// Moves on to the setup of the next stage, or ends the run after the last one.
+fn next_stage(manager: &mut SchedulerManager, config: &RunConfig) {
+    manager.advance_requested = false;
+    manager.index += 1;
+    manager.state = if manager.index >= config.num_stages() {
+        SchedulerState::End
+    } else {
+        SchedulerState::Setup
+    };
+}
+
 /// Increments cycle counters, advances stages on completion or [`SchedulerManager::advance_requested`], and ends after the last stage.
 pub fn update_cycle(
     mut run_state: ResMut<RunState>,
@@ -478,14 +505,9 @@ pub fn update_cycle(
         return;
     };
 
-    // Clear advance_requested in case a system set it during the ghost iteration before skip.
+    // Only a caller that drives `run` itself gets here without steps left.
     if remaining == 0 {
-        scheduler_manager.advance_requested = false;
-        scheduler_manager.index += 1;
-        scheduler_manager.state = SchedulerState::Setup;
-        if scheduler_manager.index >= run_config.num_stages() {
-            scheduler_manager.state = SchedulerState::End;
-        }
+        next_stage(&mut scheduler_manager, &run_config);
         return;
     }
 
@@ -496,12 +518,7 @@ pub fn update_cycle(
     let advance = scheduler_manager.advance_requested;
 
     if steps_done || advance {
-        scheduler_manager.advance_requested = false;
-        scheduler_manager.index += 1;
-        scheduler_manager.state = SchedulerState::Setup;
-        if scheduler_manager.index >= run_config.num_stages() {
-            scheduler_manager.state = SchedulerState::End;
-        }
+        next_stage(&mut scheduler_manager, &run_config);
     }
 }
 
@@ -582,6 +599,196 @@ pub fn validate_stages(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use grass_app::{StageAdvancePlugin, StatesPlugin};
+
+    /// Runs before [`RunSchedule`], like the phases of a solver.
+    #[derive(Debug, Clone, Copy, ScheduleSet)]
+    enum Physics {
+        Step,
+    }
+
+    #[derive(Default, Debug, PartialEq)]
+    struct Counts {
+        setup: usize,
+        first: usize,
+        updates: usize,
+    }
+
+    fn staged_app(stages: &str) -> App {
+        let mut app = App::new();
+        app.add_resource(Config::from_str(stages));
+        app.add_resource(Counts::default());
+        app.add_plugins(RunPlugin);
+        app.add_setup_system(
+            |mut counts: ResMut<Counts>, manager: Res<SchedulerManager>| {
+                assert_eq!(manager.index, counts.setup);
+                counts.setup += 1;
+            },
+            ScheduleSetupSet::PostSetup,
+        );
+        app.add_setup_system(
+            (|mut counts: ResMut<Counts>| counts.first += 1).run_if(first_stage_only()),
+            ScheduleSetupSet::Setup,
+        );
+        app.add_update_system(
+            |mut counts: ResMut<Counts>| counts.updates += 1,
+            Physics::Step,
+        );
+        app
+    }
+
+    /// Both loops: `start` of a plain app, and of one with a fallible setup system.
+    const LOOPS: [fn(&mut App); 2] = [App::start, |app| {
+        app.add_fallible_setup_system("input", |_: &mut App| Ok(()), ScheduleSetupSet::PreSetup);
+        app.try_start().unwrap();
+    }];
+
+    #[test]
+    fn stages_without_steps_run_setup_but_no_update() {
+        for start in LOOPS {
+            for (stages, updates, setup, cycles) in [
+                (
+                    "[[run]]\nsteps = 2\n[[run]]\nskip = true\n[[run]]\nsteps = 0",
+                    2,
+                    3,
+                    vec![2, 0, 0],
+                ),
+                ("[[run]]\nskip = true\n[[run]]\nsteps = 3", 3, 2, vec![0, 3]),
+                ("[[run]]\nsteps = 0", 0, 1, vec![0]),
+                ("[[run]]\nsteps = 0\n[[run]]\nsteps = 2", 2, 2, vec![0, 2]),
+                ("[[run]]\nsteps = 1\n[[run]]\nsteps = 2", 3, 2, vec![1, 2]),
+            ] {
+                let mut app = staged_app(stages);
+                start(&mut app);
+                let counts = Counts {
+                    setup,
+                    first: 1,
+                    updates,
+                };
+                assert_eq!(*app.get_resource_ref::<Counts>().unwrap(), counts);
+                let run = app.get_resource_ref::<RunState>().unwrap();
+                assert_eq!((run.total_cycle, &run.cycle_count), (updates, &cycles));
+                let clock = app.get_resource_ref::<SimClock>().unwrap();
+                assert_eq!(clock.step, updates as u64);
+                let manager = app.get_resource_ref::<SchedulerManager>().unwrap();
+                assert!(matches!(manager.state, SchedulerState::End));
+                assert_eq!(manager.index, setup);
+            }
+        }
+    }
+
+    /// A stop requested in a stage ends that stage only, and each stage sees its own overrides.
+    #[test]
+    fn a_requested_advance_and_overrides_stay_in_their_stage() {
+        #[derive(Default)]
+        struct Seen(Vec<(&'static str, u32)>);
+        let stages = "[solver]\nevery = 1\n\
+             [[run]]\nskip = true\nsolver = { every = 2 }\n\
+             [[run]]\nsteps = 5\nsolver = { every = 3 }\n\
+             [[run]]\nsteps = 0\nsolver = { every = 4 }\n\
+             [[run]]\nsteps = 2";
+        for start in LOOPS {
+            let mut app = staged_app(stages);
+            app.add_resource(Seen::default());
+            app.add_setup_system(
+                |mut seen: ResMut<Seen>,
+                 table: Res<StageOverrides>,
+                 mut manager: ResMut<SchedulerManager>| {
+                    let knobs: SolverKnobs = table.section("solver");
+                    seen.0.push(("setup", knobs.every));
+                    // Stages 0 and 2 have no step in which this could take effect.
+                    manager.advance_requested = manager.index % 2 == 0;
+                },
+                ScheduleSetupSet::PostSetup,
+            );
+            app.add_update_system(
+                |mut seen: ResMut<Seen>,
+                 table: Res<StageOverrides>,
+                 run: Res<RunState>,
+                 mut manager: ResMut<SchedulerManager>| {
+                    let knobs: SolverKnobs = table.section("solver");
+                    seen.0.push(("update", knobs.every));
+                    manager.advance_requested |=
+                        manager.index == 1 && run.cycle_count.get(1) == Some(&1);
+                },
+                Physics::Step,
+            );
+            start(&mut app);
+            let seen = [
+                ("setup", 2),
+                ("setup", 3),
+                ("update", 3),
+                ("update", 3),
+                ("setup", 4),
+                ("setup", 1),
+                ("update", 1),
+                ("update", 1),
+            ];
+            assert_eq!(app.get_resource_ref::<Seen>().unwrap().0, seen);
+            let run = app.get_resource_ref::<RunState>().unwrap();
+            assert_eq!((run.total_cycle, &run.cycle_count), (4, &vec![0, 2, 0, 2]));
+        }
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq)]
+    enum Stage {
+        #[default]
+        Fill,
+        Settle,
+        Flow,
+    }
+
+    impl StageName for Stage {
+        fn stage_name(&self) -> &'static str {
+            Self::stage_names()[self.clone() as usize]
+        }
+        fn stage_names() -> &'static [&'static str] {
+            &["fill", "settle", "flow"]
+        }
+        fn num_stages() -> usize {
+            3
+        }
+        fn from_index(index: usize) -> Option<Self> {
+            [Self::Fill, Self::Settle, Self::Flow].get(index).cloned()
+        }
+    }
+
+    /// The typed state follows the stage index over a skipped stage without ending the next one.
+    #[test]
+    fn typed_stages_follow_skipped_ones() {
+        for (steps, cycles) in [([0, 3, 2], vec![0, 3, 2]), ([2, 0, 3], vec![2, 0, 3])] {
+            let mut app = staged_app(&format!(
+                "[[run]]\nname = \"fill\"\nsteps = {}\n[[run]]\nname = \"settle\"\nsteps = {}\n\
+                 [[run]]\nname = \"flow\"\nsteps = {}",
+                steps[0], steps[1], steps[2]
+            ));
+            app.add_plugins(StatesPlugin::new(Stage::Fill, Physics::Step));
+            app.add_plugins(StageAdvancePlugin::<Stage>::new(Physics::Step));
+            app.start();
+            let run = app.get_resource_ref::<RunState>().unwrap();
+            assert_eq!(run.cycle_count, cycles);
+            let state = app.get_resource_ref::<CurrentState<Stage>>().unwrap();
+            assert_eq!(state.0, Stage::Flow);
+        }
+    }
+
+    #[test]
+    fn a_stage_is_entered_again_after_a_skipped_one() {
+        #[derive(Default)]
+        struct Entered(Vec<usize>);
+        let mut app = staged_app(
+            "[[run]]\nname = \"flow\"\nsteps = 2\n[[run]]\nname = \"pause\"\nskip = true\n\
+             [[run]]\nname = \"flow\"\nsteps = 2",
+        );
+        app.add_resource(Entered::default());
+        app.add_update_system(
+            (|mut entered: ResMut<Entered>, run: Res<RunState>| entered.0.push(run.total_cycle))
+                .run_if(on_enter_stage("flow")),
+            Physics::Step,
+        );
+        app.start();
+        assert_eq!(app.get_resource_ref::<Entered>().unwrap().0, [0, 2]);
+    }
 
     #[test]
     fn update_cycle_has_a_stable_typed_system_key() {
