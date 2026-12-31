@@ -212,6 +212,8 @@ impl<S: Clone + PartialEq + 'static> IntoCondition<OnEnterStateMarker>
 }
 
 /// Run condition returning `true` only on the first timestep after entering `target`.
+///
+/// It never fires for the state of a stage without steps.
 pub fn on_enter_state<S: Clone + PartialEq + std::fmt::Debug + 'static>(
     target: S,
 ) -> OnEnterStateCondition<S> {
@@ -343,6 +345,8 @@ impl IntoCondition<OnEnterStageMarker> for OnEnterStageCondition {
 }
 
 /// Run condition returning `true` only on the first timestep after entering stage `name`.
+///
+/// It never fires for a stage without steps, and fires again if one lies between two stages `name`.
 pub fn on_enter_stage(name: &str) -> OnEnterStageCondition {
     let cond_name = format!("on_enter_stage({})", name);
     OnEnterStageCondition {
@@ -392,6 +396,8 @@ impl IntoCondition<FirstStageOnlyMarker> for FirstStageOnlyCondition {
 }
 
 /// Run condition returning `true` only during stage index `0`.
+///
+/// Update systems with it never run if that stage has no steps.
 pub fn first_stage_only() -> FirstStageOnlyCondition {
     FirstStageOnlyCondition {
         read: PredicateRead::default(),
@@ -408,10 +414,11 @@ pub fn check_stage_advance<S: StageName + Clone + PartialEq + 'static>(
 ) {
     let idx = sm.index;
     if prev_index.as_ref() != Some(&idx) {
-        // The first update can be in a later stage if the first ones have no steps.
-        if prev_index.is_some() || idx > 0 {
+        // The state can already be this stage's if a stage without steps queued it.
+        let jumped = prev_index.map_or(idx > 0, |last| idx > last + 1);
+        if prev_index.is_some() || jumped {
             if let Some(target) = S::from_index(idx) {
-                if current.0 != target {
+                if jumped || current.0 != target {
                     current.0 = target.clone();
                     next.clear();
                     *prev = Some(target);
