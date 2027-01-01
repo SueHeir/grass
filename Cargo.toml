@@ -46,8 +46,19 @@ serde = { version = "1", features = ["derive"] }
 mpi = ["grass_multi/mpi", "dep:grass_mpi", "grass_mpi/mpi_backend"]
 
 [[example]]
+name = "matrix_free_poisson_cg"
+path = "examples/matrix_free_poisson_cg/main.rs"
+test = true
+
+[[example]]
+name = "heat_diffusion_1d"
+path = "examples/heat_diffusion_1d/main.rs"
+test = true
+
+[[example]]
 name = "oscillator_demo"
 path = "examples/oscillator_demo/main.rs"
+test = true
 
 [[example]]
 name = "composite_system_param_validation"
@@ -60,6 +71,7 @@ path = "examples/oscillator_coupling_schemes/main.rs"
 [[example]]
 name = "oscillator_mpmd_local"
 path = "examples/oscillator_mpmd/local.rs"
+test = true
 
 [[example]]
 name = "oscillator_mpmd_a"
