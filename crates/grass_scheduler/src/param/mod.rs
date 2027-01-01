@@ -947,7 +947,7 @@ impl System for SystemGroup {
             groups.push(vec![entry]);
         }
         for group in &mut groups {
-            topo_sort_group(group);
+            topo_sort_group(group, TieBreak::Readiness);
         }
         for group in groups {
             self.inner_systems.extend(group);
@@ -1154,7 +1154,19 @@ macro_rules! chain_namespaces {
     }};
 }
 
-pub(crate) fn topo_sort_group(group: &mut Vec<(StoredSystemEntry, StoredPhase)>) {
+/// Which system of a phase runs next among those whose constraints are met.
+#[derive(Clone, Copy)]
+pub(crate) enum TieBreak {
+    /// The one registered first, so a constraint moves a system only as far as it must.
+    Registration,
+    /// The one whose constraints were met first. Constrained systems run after all free ones.
+    Readiness,
+}
+
+pub(crate) fn topo_sort_group(
+    group: &mut Vec<(StoredSystemEntry, StoredPhase)>,
+    tie_break: TieBreak,
+) {
     if group
         .iter()
         .all(|(entry, _)| entry.befores.is_empty() && entry.afters.is_empty())
@@ -1190,15 +1202,20 @@ pub(crate) fn topo_sort_group(group: &mut Vec<(StoredSystemEntry, StoredPhase)>)
         }
     }
 
-    let mut queue: VecDeque<usize> = (0..n).filter(|&i| in_degree[i] == 0).collect();
+    let mut ready: VecDeque<usize> = (0..n).filter(|&i| in_degree[i] == 0).collect();
     let mut order = Vec::with_capacity(n);
 
-    while let Some(node) = queue.pop_front() {
+    while let Some(node) = ready.pop_front() {
         order.push(node);
         for &nbr in &adj[node] {
             in_degree[nbr] -= 1;
             if in_degree[nbr] == 0 {
-                queue.push_back(nbr);
+                let at = match tie_break {
+                    // `ready` stays sorted by registration.
+                    TieBreak::Registration => ready.partition_point(|&other| other < nbr),
+                    TieBreak::Readiness => ready.len(),
+                };
+                ready.insert(at, nbr);
             }
         }
     }

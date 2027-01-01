@@ -26,7 +26,7 @@ This crate is part of the GRASS framework; it knows nothing about particles or p
 
 ## Ordering & Conditions
 
-Within a phase, systems are topologically sorted by `.before()` / `.after()` constraints. Run conditions gate execution:
+Within a phase, systems are topologically sorted by `.before()` / `.after()` constraints. Setup systems otherwise keep their registration order; update systems that wait for another one run after all that do not. Run conditions gate execution:
 
 ```rust
 struct Timestep { current: u64 }

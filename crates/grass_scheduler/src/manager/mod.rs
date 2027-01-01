@@ -11,7 +11,7 @@ use std::any::{Any, TypeId};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use crate::param::topo_sort_group;
+use crate::param::{topo_sort_group, TieBreak};
 
 /// Result of advancing a timestep to an exported schedule seam.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -491,6 +491,7 @@ impl Scheduler {
 
     fn sort_and_validate_phase_groups(
         systems: &mut Vec<(StoredSystemEntry, StoredPhase)>,
+        tie_break: TieBreak,
         errors: &mut Vec<String>,
     ) {
         systems.sort_by_key(|(_, phase)| phase.sort_key());
@@ -541,7 +542,7 @@ impl Scheduler {
                 }
             }
 
-            topo_sort_group(&mut group);
+            topo_sort_group(&mut group, tie_break);
             systems.extend(group);
         }
     }
@@ -549,8 +550,9 @@ impl Scheduler {
     /// Sorts systems by phase and constraints, resolves resource indices, and validates the schedule.
     pub fn organize_systems(&mut self) {
         let mut errors: Vec<String> = Vec::new();
-        Self::sort_and_validate_phase_groups(&mut self.setup_systems, &mut errors);
-        Self::sort_and_validate_phase_groups(&mut self.update_systems, &mut errors);
+        let (setup, update) = (&mut self.setup_systems, &mut self.update_systems);
+        Self::sort_and_validate_phase_groups(setup, TieBreak::Registration, &mut errors);
+        Self::sort_and_validate_phase_groups(update, TieBreak::Readiness, &mut errors);
 
         for (entry, _) in &mut self.setup_systems {
             for missing in entry.system.prepare(&self.resource_index, &self.resources) {
@@ -1011,6 +1013,9 @@ impl Scheduler {
     }
 
     /// Registers a system to run once during the setup phase.
+    ///
+    /// Setup systems of a phase run in registration order. `.before()` and `.after()` move one
+    /// only as far as they ask, and like for update systems have no effect without their target.
     pub fn add_setup_system<M>(
         &mut self,
         system: impl IntoScheduledSystem<M>,
@@ -1024,6 +1029,9 @@ impl Scheduler {
     }
 
     /// Registers a system to run every timestep in the given schedule set phase.
+    ///
+    /// Update systems of a phase without a constraint run in registration order, followed by those
+    /// that wait for another one.
     pub fn add_update_system<M>(
         &mut self,
         system: impl IntoScheduledSystem<M>,
