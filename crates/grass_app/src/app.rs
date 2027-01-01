@@ -367,6 +367,10 @@ impl App {
     }
 
     /// Registers a setup system at the given schedule phase.
+    ///
+    /// Setup systems of a phase run in registration order; `.before()` and `.after()` move one only
+    /// as far as they ask. Systems inside a `SystemGroup` follow the rule of update systems, where a
+    /// constrained system runs after all free ones.
     pub fn add_setup_system<M>(
         &mut self,
         system: impl IntoScheduledSystem<M>,
