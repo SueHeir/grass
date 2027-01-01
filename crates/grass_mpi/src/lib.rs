@@ -12,11 +12,15 @@
 //!   always query raw `MPI_COMM_WORLD`.
 //! - Call [`finalize_mpi`] only after all communicator-backed resources drop.
 //! - All MPI calls must happen on a single thread per rank.
+//! - Once MPI has started, a process that ends with an error code skips the exit handlers of
+//!   C libraries (Linux with GNU libc), because Open MPI 5 can hang `mpirun` in them.
 
 #![warn(missing_docs)]
 
 use std::ops::{Deref, DerefMut};
 
+#[cfg(feature = "mpi_backend")]
+mod error_end;
 mod runtime;
 pub use runtime::{
     config_digest, BootstrapError, RoleAssignment, RoleConfig, RoleSpec, RoleTopology,
@@ -303,7 +307,9 @@ fn world_from_universe_or_external_init(
     guard: &mut Option<mpi::environment::Universe>,
 ) -> mpi::topology::SimpleCommunicator {
     if guard.is_none() {
-        if let Some(universe) = mpi::initialize() {
+        let universe = mpi::initialize();
+        error_end::skip_exit_handlers();
+        if let Some(universe) = universe {
             *guard = Some(universe);
         } else {
             // MPI was initialized externally (e.g. by a C library); wrap the live world without owning Universe.
