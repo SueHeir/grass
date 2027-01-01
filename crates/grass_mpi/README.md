@@ -26,6 +26,14 @@ exchange.
 | [`finalize_mpi`](src/lib.rs) | drop the MPI universe; call after all `Comm` resources have been dropped |
 | [`world_rank`](src/lib.rs) / [`world_size`](src/lib.rs) | this rank / total ranks in raw `MPI_COMM_WORLD` |
 
+## End with an error
+
+With Open MPI 5, `mpirun` can hang after all of its ranks have ended with an error code. Once MPI
+has started through this crate, such a process therefore skips the exit handlers of C libraries;
+hangs then drop from 3 to 6 of 100 starts on four ranks to about 1 of 1000. Exit code and output
+stay the same, and a normal end is not touched. This works on Linux with GNU libc
+only. Write files that must be complete before the error, not in an exit handler.
+
 ## Build
 
 ```sh
